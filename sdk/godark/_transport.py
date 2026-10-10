@@ -65,7 +65,6 @@ def _normalize_inbound_message(msg: dict[str, Any]) -> dict[str, Any]:
                 "account_id": data.get("account_id"),
                 "session_id": data.get("session_id"),
                 "token_expires_at": data.get("token_expires_at"),
-                "cancel_on_disconnect": data.get("cancel_on_disconnect", False),
             }
         return {"type": "auth_result", "success": False, "error": "invalid auth response"}
 

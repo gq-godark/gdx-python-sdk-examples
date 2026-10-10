@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import logging
 import os
 import time
 import uuid
@@ -12,11 +11,11 @@ from typing import Any, Literal
 
 import httpx
 
-from . import _proto
+from . import _order_recovery, _proto
 from ._access_token import account_from_access_token_jwt
 from ._hpke import SealedSession, nonce_from_u64, pinned_sequencer_static_pub
 from ._identity import account_to_bytes
-from ._rest_transport import RestEnvelopeError, RestTransport
+from ._rest_transport import RestTransport
 from ._session import CryptoSession
 from ._symbols import (
     InstrumentDecimals,
@@ -38,10 +37,9 @@ from .types import (
     MassQuoteLegResult,
     OpenOrdersSnapshot,
     OrderAck,
+    OrderRow,
     PositionsSnapshot,
 )
-
-_LOG = logging.getLogger(__name__)
 
 _GCM_TAG_LEN = 16
 
@@ -113,38 +111,14 @@ def _correlation_id_header_hex(correlation_id: bytes) -> str:
     return f"{value:032x}" if value else ""
 
 
-def _correlation_id_decimal(correlation_id: bytes) -> str:
-    """Decimal u128 matching the place header the edge armed."""
-    if len(correlation_id) != 16:
-        return ""
-    value = int.from_bytes(correlation_id, "big")
-    return str(value) if value else ""
-
-
 _TERMINAL_ORDER_STATUSES = frozenset({"FILLED", "CANCELLED", "REJECTED"})
 
-_STATUS_ALIASES = {
-    "NEW": "NEW",
-    "OPEN": "NEW",
-    "PARTIALLY_FILLED": "PARTIALLY_FILLED",
-    "PARTIALLYFILLED": "PARTIALLY_FILLED",
-    "FILLED": "FILLED",
-    "CANCELLED": "CANCELLED",
-    "CANCELED": "CANCELLED",
-    "REJECTED": "REJECTED",
-}
 
-
-def _normalize_order_status(value: Any) -> str:
-    if value is None:
-        return ""
-    if hasattr(value, "value"):
-        value = value.value
-    text = str(value).strip()
-    if not text:
-        return ""
-    key = text.upper().replace("-", "_").replace(" ", "_")
-    return _STATUS_ALIASES.get(key, key)
+def _unknown_rest_place_error(exc: BaseException) -> bool:
+    """HTTP timeout, transport failure, or 5xx before a definitive place ack."""
+    if isinstance(exc, (httpx.TimeoutException, httpx.TransportError)):
+        return True
+    return isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code >= 500
 
 
 class GodarkRestClient:
@@ -215,9 +189,6 @@ class GodarkRestClient:
         # explicit → env vars → Environment preset (testnet/devnet baked; localnet none)
         self._hpke_pin_hex = _resolve_hpke_static_public_key_hex(hpke_static_public_key_hex, env)
         self._next_request_id = 1
-        self._local_coid_index: dict[str, str] = {}
-        # Status learned from decrypted acks / open-order snapshots / history.
-        self._order_status_cache: dict[str, str] = {}
 
     @property
     def bearer_token(self) -> str | None:
@@ -320,7 +291,6 @@ class GodarkRestClient:
         *,
         route: Literal["post_orders", "post_leverage", "delete", "patch", "post_path"],
         order_id: str | None = None,
-        client_order_id: str | None = None,
         header_leverage: int | None = None,
         post_path: str | None = None,
     ) -> tuple[SealedSession, dict[str, Any]]:
@@ -359,8 +329,6 @@ class GodarkRestClient:
         }
         if header_leverage is not None:
             body["header"]["leverage"] = header_leverage
-        if client_order_id:
-            body["client_order_id"] = client_order_id
 
         if route == "post_orders":
             raw = await self._http.post_encrypted_order(bearer=self._bearer, body=body)
@@ -393,7 +361,6 @@ class GodarkRestClient:
         *,
         route: Literal["post_orders", "post_leverage", "delete", "patch", "post_path"],
         order_id: str | None = None,
-        client_order_id: str | None = None,
         header_leverage: int | None = None,
         post_path: str | None = None,
     ) -> OrderAck:
@@ -404,7 +371,6 @@ class GodarkRestClient:
             correlation_id,
             route=route,
             order_id=order_id,
-            client_order_id=client_order_id,
             header_leverage=header_leverage,
             post_path=post_path,
         )
@@ -416,8 +382,6 @@ class GodarkRestClient:
         symbol_id: int,
         plaintext: bytes,
         correlation_id: bytes = b"",
-        *,
-        client_order_id: str | None = None,
     ) -> OrderAck:
         return await self._send_encrypted(
             request_type,
@@ -425,7 +389,6 @@ class GodarkRestClient:
             plaintext,
             correlation_id,
             route="post_orders",
-            client_order_id=client_order_id,
         )
 
     def _parse_ack(self, raw: dict[str, Any], sealed: SealedSession | None = None) -> OrderAck:
@@ -475,9 +438,6 @@ class GodarkRestClient:
                 error_code=str(ack_dict.get("error_code", "")) or None,
             )
         order_id = str(ack_dict.get("order_id", ""))
-        status = _normalize_order_status(ack_dict.get("order_status"))
-        if order_id and status:
-            self._remember_order_status(order_id, status)
         return OrderAck(
             order_id=order_id,
             success=True,
@@ -604,10 +564,9 @@ class GodarkRestClient:
     ) -> OrderAck:
         """Place order. Accept docs alias ``type=`` or ``order_type=``.
 
-        ``client_order_id`` may be sent on the REST body, but a REST place does
-        not arm a place correlation, so this method does not call
-        ``POST /orders/_register_coid`` and does not cache the id. Server-side
-        client-order lookup follows a successful WebSocket place.
+        ``client_order_id`` is sealed inside ``PlaceOrderInput``. A timeout or
+        disconnect before a definitive ack queries encrypted Get Order by that
+        client id. Disconnect does not cancel resting orders.
         """
         ot = type if type is not None else order_type
         if ot is None:
@@ -618,6 +577,7 @@ class GodarkRestClient:
         otype_str = ot.value if isinstance(ot, OrderType) else ot
         tif_str = time_in_force.value if isinstance(time_in_force, TimeInForce) else time_in_force
         corr_id = _new_correlation_id()
+        coid = str(client_order_id).strip() if client_order_id else ""
 
         plaintext = _proto.build_place_order_proto(
             symbol_id=symbol_id,
@@ -633,15 +593,23 @@ class GodarkRestClient:
             correlation_id_bytes=corr_id,
             timestamp=_timestamp_ns(),
             scale=self._resolve_scale(symbol),
+            client_order_id=coid or None,
         )
 
-        return await self._send_encrypted_order(
-            "place",
-            symbol_id,
-            plaintext,
-            corr_id,
-            client_order_id=client_order_id,
-        )
+        try:
+            return await self._send_encrypted_order(
+                "place",
+                symbol_id,
+                plaintext,
+                corr_id,
+            )
+        except BaseException as exc:
+            if coid and _unknown_rest_place_error(exc):
+                return await _order_recovery.resolve_unknown_place(
+                    lambda: self.get_order_by_client_id(coid),
+                    exc,
+                )
+            raise
 
     async def cancel_order(self, order_id: str, symbol: str = "BTC-USDC-PERP") -> OrderAck:
         symbol_id = self._resolve_symbol(symbol)
@@ -652,7 +620,7 @@ class GodarkRestClient:
             symbol_id=symbol_id,
             correlation_id_bytes=corr_id,
         )
-        ack = await self._send_encrypted(
+        return await self._send_encrypted(
             "cancel",
             symbol_id,
             plaintext,
@@ -660,35 +628,13 @@ class GodarkRestClient:
             route="delete",
             order_id=str(order_id),
         )
-        if ack.success:
-            # A successful cancel ack is terminal. GET /orders/{id} then returns
-            # 403 for ids that are no longer working.
-            self._remember_order_status(str(order_id), "CANCELLED")
-        return ack
 
     async def cancel_order_by_client_id(
         self, client_order_id: str, symbol: str = "BTC-USDC-PERP"
     ) -> OrderAck:
-        """Cancel by client-supplied idempotency key.
-
-        The sequencer id comes from ``GET /api/v1/orders?client_order_id=``.
-        The in-memory index is not a substitute for that lookup. It is updated
-        only after the edge returns the mapping.
-        """
-        if not self._bearer:
-            raise SessionError("not authenticated – call connect() first")
-        try:
-            row = await self._http.get_order_by_client_order_id(
-                bearer=self._bearer,
-                client_order_id=client_order_id,
-            )
-            order_id = str(row.get("order_id") or "")
-        except RestEnvelopeError:
-            order_id = ""
-        if not order_id:
-            raise OrderError(f"unknown client_order_id: {client_order_id}")
-        self._local_coid_index[client_order_id] = order_id
-        return await self.cancel_order(order_id, symbol=symbol)
+        """Get Order by client id, then cancel the returned venue order id."""
+        row = await self.get_order_by_client_id(client_order_id)
+        return await self.cancel_order(row.order_id, symbol=symbol)
 
     async def modify_order(
         self,
@@ -720,123 +666,53 @@ class GodarkRestClient:
             order_id=str(order_id),
         )
 
-    def _remember_order_status(self, order_id: str, status: str) -> None:
-        normalized = _normalize_order_status(status)
-        if order_id and normalized:
-            self._order_status_cache[str(order_id)] = normalized
+    def _query_symbol_id(self) -> int:
+        symbol_id = self._symbol_map.get("BTC-USDC-PERP")
+        if symbol_id is None:
+            symbol_id = next(iter(self._symbol_map.values()), 1)
+        return symbol_id
 
-    def _order_view_from_row(self, raw: dict[str, Any], row: Any) -> dict[str, Any]:
-        """Merge a decrypted open-order row onto the REST pointer."""
-        view = dict(raw)
-        view["order_id"] = str(row.order_id)
-        view["symbol_id"] = row.symbol_id
-        view["status"] = _normalize_order_status(row.status)
-        view["price"] = row.price
-        view["quantity"] = row.quantity
-        view["remaining_qty"] = row.remaining_qty
-        view["filled_qty"] = row.filled_qty
-        view["leverage"] = row.leverage
-        if row.side:
-            view["side"] = row.side
-        if row.order_type:
-            view["order_type"] = row.order_type
-        return view
-
-    async def _history_status(self, order_id: str) -> str:
-        if not self._bearer:
-            return ""
-        try:
-            page = await self._http.get_order_history(bearer=self._bearer, limit=50)
-        except Exception as exc:  # noqa: BLE001 — history is a terminal-status fallback
-            _LOG.debug("order history lookup failed for %s: %s", order_id, exc)
-            return ""
-        rows = page.get("rows") if isinstance(page, dict) else None
-        if not isinstance(rows, list):
-            return ""
-        for row in rows:
-            if not isinstance(row, dict):
-                continue
-            if str(row.get("order_id", "")) != str(order_id):
-                continue
-            return _normalize_order_status(row.get("terminal_status") or row.get("status"))
-        return ""
-
-    async def _with_decrypted_status(self, raw: dict[str, Any], *, order_id: str) -> dict[str, Any]:
-        """Fill ``status`` for a Zone-A ``{encrypted, hint, order_id}`` pointer.
-
-        The edge does not put order state on GET. Status comes from the same
-        encrypted open-orders read used by :meth:`get_open_orders`, then from a
-        decrypted ack cache, then from terminal history.
-        """
-        oid = str(raw.get("order_id") or order_id or "")
-        existing = _normalize_order_status(raw.get("status") or raw.get("order_status"))
-        if existing:
-            if oid:
-                self._remember_order_status(oid, existing)
-            if existing != raw.get("status"):
-                merged = dict(raw)
-                merged["status"] = existing
-                return merged
-            return raw
-        if not raw.get("encrypted") and not raw.get("encrypted_body") and not raw.get("ciphertext"):
-            return raw
-
-        if oid:
-            try:
-                snap = await self.get_open_orders()
-            except Exception as exc:  # noqa: BLE001 — fall through to cache / history
-                _LOG.debug("open-orders decrypt failed while reading %s: %s", oid, exc)
-                snap = None
-            if snap is not None:
-                for row in snap.rows:
-                    if str(row.order_id) == oid and row.status:
-                        view = self._order_view_from_row(raw, row)
-                        self._remember_order_status(oid, view["status"])
-                        return view
-
-        cached = _normalize_order_status(self._order_status_cache.get(oid, ""))
-        if cached in _TERMINAL_ORDER_STATUSES:
-            view = dict(raw)
-            view["order_id"] = oid
-            view["status"] = cached
-            return view
-
-        historic = await self._history_status(oid) if oid else ""
-        if historic:
-            self._remember_order_status(oid, historic)
-            view = dict(raw)
-            view["order_id"] = oid
-            view["status"] = historic
-            return view
-        return raw
-
-    async def get_order(self, order_id: str) -> dict[str, Any]:
+    async def _fetch_order_row(
+        self, *, order_id: int = 0, client_order_id: str | None = None
+    ) -> OrderRow:
         if not self._bearer:
             raise SessionError("not authenticated – call connect() first")
-        try:
-            raw = await self._http.get_order(bearer=self._bearer, order_id=order_id)
-        except httpx.HTTPStatusError as exc:
-            # Terminal and unknown ids are 403. Keep polling via the decrypted
-            # book, the cancel-ack cache, and order history.
-            if exc.response.status_code not in (403, 404):
-                raise
-            raw = {"encrypted": True, "order_id": str(order_id)}
-        return await self._with_decrypted_status(raw, order_id=str(order_id))
-
-    async def get_order_by_client_id(self, client_order_id: str) -> dict[str, Any]:
-        if not self._bearer:
-            raise SessionError("not authenticated – call connect() first")
-        raw = await self._http.get_order_by_client_order_id(
-            bearer=self._bearer,
+        corr_id = _new_correlation_id()
+        plaintext = _proto.build_get_order_proto(
+            self._account_bytes(),
+            corr_id,
+            order_id=order_id,
             client_order_id=client_order_id,
         )
-        order_id = str(raw.get("order_id") or "")
-        if order_id:
-            self._local_coid_index[client_order_id] = order_id
-        view = await self._with_decrypted_status(raw, order_id=order_id)
-        view = dict(view)
-        view.setdefault("client_order_id", client_order_id)
-        return view
+        sealed, raw = await self._send_encrypted_envelope(
+            "get_order",
+            self._query_symbol_id(),
+            plaintext,
+            corr_id,
+            route="post_orders",
+        )
+        if not (raw.get("encrypted") or raw.get("encrypted_body")):
+            raise OrderError("expected encrypted Get Order reply")
+        variant, parsed = self._decrypt_rest_node_response(raw, sealed)
+        return _order_recovery.order_row_from_query(variant, parsed)
+
+    async def get_order(self, order_id: str) -> OrderRow:
+        """Decrypt ``GetOrderReply`` for a venue order id.
+
+        Unknown orders and orders owned by another account are the same
+        ``ORDER_NOT_FOUND`` error.
+        """
+        venue_id = int(order_id)
+        if venue_id <= 0:
+            raise ValueError("order_id must be a non-zero venue id")
+        return await self._fetch_order_row(order_id=venue_id)
+
+    async def get_order_by_client_id(self, client_order_id: str) -> OrderRow:
+        """Decrypt Get Order with ``client_order_id`` set and ``order_id`` unset."""
+        coid = str(client_order_id).strip()
+        if not coid:
+            raise ValueError("client_order_id is required")
+        return await self._fetch_order_row(client_order_id=coid)
 
     async def await_terminal_status(
         self,
@@ -844,12 +720,11 @@ class GodarkRestClient:
         *,
         timeout_sec: float = 120.0,
         poll_interval_sec: float = 0.25,
-    ) -> dict[str, Any]:
+    ) -> OrderRow:
         deadline = asyncio.get_event_loop().time() + timeout_sec
         while asyncio.get_event_loop().time() < deadline:
             row = await self.get_order(order_id)
-            st = _normalize_order_status(row.get("status"))
-            if st in _TERMINAL_ORDER_STATUSES:
+            if row.status in _TERMINAL_ORDER_STATUSES:
                 return row
             await asyncio.sleep(poll_interval_sec)
         raise TimeoutError(f"order {order_id} did not reach terminal status within {timeout_sec}s")

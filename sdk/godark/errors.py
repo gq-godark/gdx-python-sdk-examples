@@ -37,3 +37,7 @@ class EncryptionError(GodarkError):
 
 class TimeoutError(GodarkError):  # noqa: A001
     """Command timed out waiting for response."""
+
+
+class UnknownOutcome(GodarkError):
+    """Place result is unknown because Get Order failed. Do not retry the place."""

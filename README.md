@@ -114,7 +114,7 @@ WebSocket `op: login` uses the REST `client_credentials` **access token**. The s
 
 `/ws/v1` channels are `orders`, `positions`, `volume`, `open_interest`, and `funding_rate`. Trades and L2 are not on this socket.
 
-`client_order_id` is registered only after a **successful WebSocket** place. A REST place does not register it. Do not treat a process-local map as the lookup.
+A bot-generated `client_order_id` is sealed inside the encrypted place. The sequencer owns the live `(account, client_order_id)` mapping. There is no `POST /orders/_register_coid`. If the place outcome is unknown, query Get Order by that client id before retrying, then cancel the returned venue order id. Disconnect does not cancel resting orders.
 
 `slippage_bps` is only for `MARKET` and `STOP_MARKET`. A `PEG` order is not post-only.
 

@@ -13,7 +13,7 @@ from collections.abc import AsyncIterator, Callable
 from enum import Enum
 from typing import Any, Literal, TypeVar
 
-from . import _identity, _proto
+from . import _identity, _order_recovery, _proto
 from ._hpke import pinned_sequencer_static_pub
 from ._session import CryptoSession
 from ._symbols import (
@@ -58,6 +58,7 @@ from .types import (
     MassQuoteLegResult,
     OpenOrdersSnapshot,
     OrderAck,
+    OrderRow,
     OrderUpdate,
     PlaceOrderOptions,
     PositionsSnapshot,
@@ -73,6 +74,17 @@ TStream = TypeVar("TStream")
 
 logger = logging.getLogger("godark")
 
+
+def _unknown_place_transport_error(exc: BaseException) -> bool:
+    """Timeout or disconnect before a definitive place ack."""
+    if isinstance(exc, (TimeoutError, ConnectionError)):
+        return True
+    if isinstance(exc, RuntimeError):
+        text = str(exc).lower()
+        return "connection lost" in text or "disconnected" in text
+    return False
+
+
 _REQUEST_TYPE_MAP = {"place": "place", "cancel": "cancel", "modify": "modify"}
 
 # Encrypted command request_type -> the ack message_type it resolves on. Batched
@@ -87,6 +99,7 @@ _INFLIGHT_ACK_TYPE = {
     "cancel_all": "cancel_all_ack",
     "close_all": "close_all_ack",
     "reverse": "reverse_ack",
+    "get_order": "get_order",
 }
 
 # Testnet WebSocket origin (GodarkClient appends `/ws/v1`).
@@ -381,7 +394,6 @@ class GodarkClient:
         self._account_id: str | None = None
         self._login_session_id: str | None = None
         self._token_expires_at: str | None = None
-        self._cancel_on_disconnect = False
         self._connected = False
         # The ack message_type the currently in-flight encrypted command waits
         # for (set by _send_encrypted_command); guards batch acks from being
@@ -446,8 +458,6 @@ class GodarkClient:
         self._place_outcome_waiters: list[dict[str, Any]] = []
         self._recent_terminal_updates: list[OrderUpdate] = []
         self._pending_encrypted_by_nonce: dict[int, dict] = {}
-        # Filled only after POST /orders/_register_coid returns HTTP 200.
-        self._local_coid_index: dict[str, str] = {}
 
         self._reconnect_task: asyncio.Task | None = None
         self._reconnect_attempts = 0
@@ -478,11 +488,6 @@ class GodarkClient:
     def token_expires_at(self) -> str | None:
         """Docs ``op: login`` token expiry timestamp, when supplied by the edge."""
         return self._token_expires_at
-
-    @property
-    def cancel_on_disconnect(self) -> bool:
-        """Effective docs ``cancel_on_disconnect`` setting for this socket."""
-        return self._cancel_on_disconnect
 
     # ------------------------------------------------------------------
     # Lifecycle
@@ -537,7 +542,6 @@ class GodarkClient:
             if auth_result.get("token_expires_at") is not None
             else None
         )
-        self._cancel_on_disconnect = bool(auth_result.get("cancel_on_disconnect", False))
 
         try:
             self._conn_id = int(auth_result["conn_id"])
@@ -610,12 +614,12 @@ class GodarkClient:
         request. ``confirmation="book"`` (the default) waits for the subsequent
         OPEN, REJECTED, FILLED, PARTIALLY_FILLED, or CANCELLED order update.
 
-        When ``client_order_id`` is set, a successful place is followed by
-        ``POST /api/v1/orders/_register_coid``. The edge only accepts that
-        mapping for a WebSocket place, which arms the header correlation.
-        ``correlation_id`` is the decimal u128 of that same header id, and
-        ``order_id`` is the decimal sequencer id. A non-2xx response, including
-        400, is raised. The in-memory coid cache is written only after HTTP 200.
+        ``client_order_id`` is sealed inside ``PlaceOrderInput``. The sequencer
+        owns the live ``(account, client_order_id)`` mapping. A timeout or
+        disconnect before a definitive ack queries Get Order by that client id:
+        an existing order is returned, a confirmed miss is ``ORDER_NOT_FOUND``
+        (safe to retry), and a failed query raises :class:`UnknownOutcome`.
+        Disconnect does not cancel resting orders.
         """
         if confirmation not in ("ack", "book"):
             raise ValueError("confirmation must be 'ack' or 'book'")
@@ -625,6 +629,7 @@ class GodarkClient:
         otype_str = order_type.value if isinstance(order_type, OrderType) else order_type
         tif_str = time_in_force.value if isinstance(time_in_force, TimeInForce) else time_in_force
         corr_id = _new_correlation_id()
+        coid = str(client_order_id).strip() if client_order_id else ""
 
         plaintext = _proto.build_place_order_proto(
             symbol_id=symbol_id,
@@ -641,13 +646,19 @@ class GodarkClient:
             options=options,
             timestamp=_timestamp_ns(),
             scale=self._resolve_scale(symbol),
+            client_order_id=coid or None,
         )
 
         waiter = self._register_place_outcome_waiter() if confirmation == "book" else None
         try:
             ack = await self._send_encrypted_order("place", symbol_id, plaintext, corr_id)
-        except BaseException:
+        except BaseException as exc:
             self._cancel_place_outcome_waiter(waiter)
+            if coid and _unknown_place_transport_error(exc):
+                return await _order_recovery.resolve_unknown_place(
+                    lambda: self.get_order_by_client_id(coid),
+                    exc,
+                )
             raise
 
         if waiter is not None:
@@ -657,36 +668,7 @@ class GodarkClient:
                 or update.status == OrderStatus.REJECTED
             ):
                 raise make_order_error_from_json(update.msg, update.reject_reason)
-        if client_order_id and str(client_order_id).strip() and ack.success and ack.order_id:
-            await self._register_client_order_id(str(client_order_id), str(ack.order_id), corr_id)
         return ack
-
-    async def _register_client_order_id(
-        self, client_order_id: str, order_id: str, correlation_id: bytes
-    ) -> None:
-        """Push the cleartext coid map. Cache it only when the edge stores it."""
-        from ._rest_transport import RestTransport
-        from .rest_client import _correlation_id_decimal, _ws_origin_to_http_rest
-
-        corr = _correlation_id_decimal(correlation_id)
-        if not corr:
-            raise OrderError("place correlation_id missing; cannot register client_order_id")
-        if not self._auth_token:
-            raise SessionError("not authenticated")
-        order_id_dec = str(order_id).strip()
-        if not order_id_dec.isdecimal():
-            raise OrderError("order_id must be a decimal string to register client_order_id")
-        http = RestTransport(_ws_origin_to_http_rest(self._base_url))
-        try:
-            await http.register_client_order_mapping(
-                bearer=self._auth_token,
-                client_order_id=client_order_id,
-                order_id=order_id_dec,
-                correlation_id=corr,
-            )
-        finally:
-            await http.aclose()
-        self._local_coid_index[client_order_id] = order_id_dec
 
     async def cancel_order(self, order_id: str, symbol: str = "BTC-USDC-PERP") -> OrderAck:
         """Cancel an order by ID."""
@@ -702,6 +684,78 @@ class GodarkClient:
         )
 
         return await self._send_encrypted_order("cancel", symbol_id, plaintext, corr_id)
+
+    async def get_order(self, order_id: str) -> OrderRow:
+        """Decrypt ``GetOrderReply`` for a venue order id.
+
+        Unknown orders and orders owned by another account are the same
+        ``ORDER_NOT_FOUND`` error.
+        """
+        venue_id = int(order_id)
+        if venue_id <= 0:
+            raise ValueError("order_id must be a non-zero venue id")
+        return await self._get_order(order_id=venue_id)
+
+    async def get_order_by_client_id(self, client_order_id: str) -> OrderRow:
+        """Decrypt Get Order with ``client_order_id`` set and ``order_id`` unset."""
+        coid = str(client_order_id).strip()
+        if not coid:
+            raise ValueError("client_order_id is required")
+        return await self._get_order(client_order_id=coid)
+
+    async def cancel_order_by_client_id(
+        self, client_order_id: str, symbol: str = "BTC-USDC-PERP"
+    ) -> OrderAck:
+        """Get Order by client id, then cancel the returned venue order id."""
+        row = await self.get_order_by_client_id(client_order_id)
+        return await self.cancel_order(row.order_id, symbol=symbol)
+
+    async def _get_order(
+        self, *, order_id: int = 0, client_order_id: str | None = None
+    ) -> OrderRow:
+        self._ensure_ready()
+        corr_id = _new_correlation_id()
+        plaintext = _proto.build_get_order_proto(
+            self._account_bytes(),
+            corr_id,
+            order_id=order_id,
+            client_order_id=client_order_id,
+        )
+        response = await self._send_encrypted_command(
+            "get_order",
+            "get_order",
+            self._query_symbol_id(),
+            plaintext,
+            corr_id,
+        )
+        return self._parse_get_order_response(response)
+
+    def _query_symbol_id(self) -> int:
+        """Header symbol for account-scoped queries. The body selects the order."""
+        if not self._symbol_map:
+            return 1
+        return next(iter(self._symbol_map.values()))
+
+    def _parse_get_order_response(self, msg: dict) -> OrderRow:
+        msg_type = msg.get("type")
+        if msg_type == "error":
+            raw_code = msg.get("error_code")
+            raise make_order_error_from_json(
+                msg.get("message"),
+                str(raw_code) if raw_code is not None else None,
+            )
+        if msg_type == "ack":
+            return _order_recovery.order_row_from_query("ack", msg)
+        if msg_type != "encrypted_push":
+            raise OrderError(f"Unexpected get order response type: {msg_type}")
+        message_type = str(msg.get("message_type") or "get_order")
+        plaintext = self._decrypt_push_body(msg, message_type)
+        if message_type == "ack":
+            return _order_recovery.order_row_from_query(
+                "ack", _proto.parse_node_response(plaintext)
+            )
+        variant, parsed = _proto.parse_node_response_snapshot(plaintext, message_type)
+        return _order_recovery.order_row_from_query(variant, parsed)
 
     async def modify_order(
         self,
@@ -1580,6 +1634,7 @@ class GodarkClient:
             "close_all_ack",
             "reverse_ack",
             "tpsl_ack",
+            "get_order",
         ):
             # Resolve the in-flight command for any encrypted ack whose correlation
             # id matches the waiter (matches Go/Rust). Reject acks for batch ops

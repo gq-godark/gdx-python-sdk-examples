@@ -135,24 +135,6 @@ class RestTransport:
         r.raise_for_status()
         return _unwrap(r.json())
 
-    async def delete_encrypted_order_by_client_order_id(
-        self,
-        *,
-        bearer: str,
-        client_order_id: str,
-        body: Mapping[str, Any],
-    ) -> dict[str, Any]:
-        """``DELETE /api/v1/orders?client_order_id=`` — edge resolves server-side index."""
-        r = await self._client.request(
-            "DELETE",
-            "/api/v1/orders",
-            params={"client_order_id": client_order_id},
-            json=dict(body),
-            headers={"Authorization": f"Bearer {bearer}"},
-        )
-        r.raise_for_status()
-        return _unwrap(r.json())
-
     async def patch_encrypted_order(
         self,
         *,
@@ -163,50 +145,6 @@ class RestTransport:
         r = await self._client.patch(
             f"/api/v1/orders/{order_id}",
             json=dict(body),
-            headers={"Authorization": f"Bearer {bearer}"},
-        )
-        r.raise_for_status()
-        return _unwrap(r.json())
-
-    async def get_order(self, *, bearer: str, order_id: str) -> dict[str, Any]:
-        r = await self._client.get(
-            f"/api/v1/orders/{order_id}",
-            headers={"Authorization": f"Bearer {bearer}"},
-        )
-        r.raise_for_status()
-        return _unwrap(r.json())
-
-    async def get_order_by_client_order_id(
-        self, *, bearer: str, client_order_id: str
-    ) -> dict[str, Any]:
-        r = await self._client.get(
-            "/api/v1/orders",
-            params={"client_order_id": client_order_id},
-            headers={"Authorization": f"Bearer {bearer}"},
-        )
-        r.raise_for_status()
-        return _unwrap(r.json())
-
-    async def register_client_order_mapping(
-        self,
-        *,
-        bearer: str,
-        client_order_id: str,
-        order_id: str,
-        correlation_id: str,
-    ) -> dict[str, Any]:
-        """``POST /api/v1/orders/_register_coid`` — push (coid, order_id) mapping post-decrypt.
-
-        ``correlation_id`` is the place-header u128 as a non-zero decimal string.
-        The edge rejects the mapping without it.
-        """
-        r = await self._client.post(
-            "/api/v1/orders/_register_coid",
-            json={
-                "client_order_id": client_order_id,
-                "order_id": order_id,
-                "correlation_id": correlation_id,
-            },
             headers={"Authorization": f"Bearer {bearer}"},
         )
         r.raise_for_status()

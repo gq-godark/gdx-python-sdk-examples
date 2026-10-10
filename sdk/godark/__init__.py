@@ -21,6 +21,7 @@ from .errors import (
     OrderError,
     SessionError,
     TimeoutError,
+    UnknownOutcome,
 )
 from .market_data import (
     MarketDataClient,
@@ -59,6 +60,7 @@ from .types import (
     MeProfile,
     OpenOrdersSnapshot,
     OrderAck,
+    OrderRow,
     OrderUpdate,
     PlaceOrderOptions,
     PositionRow,
@@ -100,6 +102,7 @@ __all__ = [
     "MeProfile",
     "OpenOrdersSnapshot",
     "OrderAck",
+    "OrderRow",
     "OrderUpdate",
     "PlaceOrderOptions",
     "MassQuoteAck",
@@ -125,6 +128,7 @@ __all__ = [
     "ConnectionError",
     "EncryptionError",
     "TimeoutError",
+    "UnknownOutcome",
     "ORDER_ERROR_CODES",
     "OrderErrorEntry",
     "find_order_error_code",

@@ -76,7 +76,6 @@ helper loads it from the repo root; OS environment variables win over `.env` val
 | `account_id` | `@property -> str \| None` | Docs `op: login` account identifier when supplied by the edge |
 | `login_session_id` | `@property -> str \| None` | Docs `op: login` session identifier when supplied by the edge |
 | `token_expires_at` | `@property -> str \| None` | Docs `op: login` token expiry timestamp when supplied by the edge |
-| `cancel_on_disconnect` | `@property -> bool` | Effective docs `cancel_on_disconnect` setting for this socket |
 
 `GodarkClient.__init__` keyword arguments:
 
@@ -111,8 +110,7 @@ coercion before seal.
 as an integer internally — pass `str(ack.order_id)` rather than the dataclass
 field bare if you re-stringify it.
 
-A `client_order_id` is registered only after a successful WebSocket place
-(`POST /api/v1/orders/_register_coid`). A REST place does not register it.
+A bot-generated `client_order_id` is sealed inside the encrypted place. The sequencer owns the live mapping. There is no `POST /orders/_register_coid`. Query by that id before retrying an unknown place, then cancel the venue order id.
 Lookup uses the edge mapping from that WebSocket registration. A process-local
 dict is not the registration path.
 
@@ -408,8 +406,7 @@ await client.place_order(
 )
 ```
 
-Passing `client_order_id` on this call does not register it. Registration
-happens only after a successful WebSocket place.
+`client_order_id` on this call is sealed inside the encrypted place. The sequencer owns the live mapping. Query by that id before retrying an unknown place.
 
 After `connect()`, `account` and `account_str` expose the canonical base58
 account. The constructor's `user_uuid=` argument and `user_uuid` property are

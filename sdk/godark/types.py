@@ -307,6 +307,41 @@ class LeverageSettings:
 
 
 @dataclass(frozen=True)
+class OrderRow:
+    """Private order from decrypted ``GetOrderReply.order``."""
+
+    order_id: str
+    symbol_id: int
+    side: str
+    order_type: str
+    status: str
+    price: str
+    quantity: str
+    filled_qty: str
+    remaining_qty: str
+    time_in_force: str = ""
+    leverage: int = 0
+    timestamp: int = 0
+    correlation_id: int = 0
+    expiry_time: int | None = None
+    reduce_only: bool = False
+    post_only: bool = False
+    take_profit: str | None = None
+    stop_loss: str | None = None
+    tpsl_status: str | None = None
+    close_reason: str | None = None
+    peg_offset_bps: int | None = None
+    trigger_price: str | None = None
+    avg_fill_price: str | None = None
+    cancel_reason: str | None = None
+    reject_reason_code: int | None = None
+    realized_pnl: str | None = None
+    trading_fee: str | None = None
+    terminal_timestamp: int | None = None
+    client_order_id: str | None = None
+
+
+@dataclass(frozen=True)
 class OpenOrderRow:
     """One resting order row inside an :class:`OpenOrdersSnapshot`."""
 

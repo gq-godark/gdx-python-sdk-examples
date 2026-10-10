@@ -190,6 +190,7 @@ _REQUEST_TYPE_TO_PROTO: dict[str, int] = {
     "update_margin_mode": 13,
     "get_positions": 14,
     "get_account": 15,
+    "get_order": 19,
     "cancel_all": 16,
     "close_all": 17,
     "reverse": 18,
@@ -214,6 +215,7 @@ _RESPONSE_MESSAGE_TYPE_TO_PROTO: dict[str, int] = {
     "close_all_ack": 14,
     "reverse_ack": 15,
     "tpsl_ack": 16,
+    "get_order": 17,
 }
 
 

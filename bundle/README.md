@@ -70,7 +70,7 @@ WebSocket login is the REST `client_credentials` access token, not `key:secret:p
 
 Subscribe on `/ws/v1` to `orders`, `positions`, `volume`, `open_interest`, and `funding_rate`. Trades and L2 are not on this socket.
 
-`client_order_id` is registered only after a successful WebSocket place. REST place does not register it.
+A bot-generated `client_order_id` is sealed inside the encrypted place. The sequencer owns the live mapping. There is no `POST /orders/_register_coid`. If the place outcome is unknown, query Get Order by that client id before retrying, then cancel the returned venue order id. Disconnect does not cancel resting orders.
 
 `slippage_bps` is only for `MARKET` and `STOP_MARKET`. `PEG` is not post-only.
 
