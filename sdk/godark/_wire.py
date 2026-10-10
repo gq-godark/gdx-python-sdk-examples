@@ -74,6 +74,7 @@ _MESSAGE_TYPE_NAMES = {
     14: "close_all_ack",
     15: "reverse_ack",
     16: "tpsl_ack",
+    17: "get_order",
 }
 
 
@@ -86,8 +87,10 @@ def encrypted_push_to_json(push: edge_pb2.EncryptedEdgeResponse) -> dict[str, An
         corr: str | None = None
     else:
         buf = bytearray(16)
-        n = min(len(h.correlation_id), 16)
-        buf[16 - n :] = h.correlation_id[:n]
+        raw = h.correlation_id
+        n = min(len(raw), 16)
+        # Right-align the last n bytes, matching the JS encrypted-push decoder.
+        buf[16 - n :] = raw[-n:]
         corr = f"{int.from_bytes(buf, 'big'):032x}"
     return {
         "type": "encrypted_push",

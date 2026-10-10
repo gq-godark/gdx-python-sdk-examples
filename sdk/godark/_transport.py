@@ -617,11 +617,37 @@ class EdgeTransport:
                 self._sub_waiter = None
                 self._sub_expected = 0
 
+    async def authenticate_signed(
+        self, api_key: str, passphrase: str, timestamp_ms: int, signature: str
+    ) -> dict:
+        """Signed API-key login: HMAC over ``{timestamp}GET/ws/v1``."""
+        signed = {
+            "api_key": api_key,
+            "passphrase": passphrase,
+            "timestamp": timestamp_ms,
+            "signature": signature,
+        }
+        if self._use_docs_wire:
+            payload = {"id": self._new_wire_id(), "op": "login", "args": signed}
+        else:
+            payload = {"type": "auth", "data": signed}
+        return await self._authenticate_payload(payload)
+
     async def authenticate(self, api_key: str) -> dict:
         """Send auth message and await auth_result."""
+        if self._use_docs_wire:
+            payload = {
+                "id": self._new_wire_id(),
+                "op": "login",
+                "args": {"token": api_key},
+            }
+        else:
+            payload = {"type": "auth", "data": {"token": api_key}}
+        return await self._authenticate_payload(payload)
+
+    async def _authenticate_payload(self, payload: dict) -> dict:
         loop = asyncio.get_running_loop()
         auth_future: asyncio.Future = loop.create_future()
-
         prev_handler = self.on_auth_result
 
         def _handle_auth(msg: dict):
@@ -629,17 +655,7 @@ class EdgeTransport:
                 auth_future.set_result(msg)
 
         self.on_auth_result = _handle_auth
-
-        if self._use_docs_wire:
-            await self.send_json(
-                {
-                    "id": self._new_wire_id(),
-                    "op": "login",
-                    "args": {"token": api_key},
-                }
-            )
-        else:
-            await self.send_json({"type": "auth", "data": {"token": api_key}})
+        await self.send_json(payload)
         try:
             result = await asyncio.wait_for(auth_future, timeout=self._command_timeout)
         except asyncio.TimeoutError:
@@ -695,6 +711,12 @@ class EdgeTransport:
             fut = self._pending_by_correlation.get(corr)
         if fut is None and wire_id:
             fut = self._pending_by_wire_id.get(wire_id)
+        # Decimal and hex echoes of the same correlation id can miss the map.
+        # One in-flight command may be completed by that only waiter.
+        if fut is None and len(self._pending_by_correlation) == 1 and (corr or wire_id):
+            only_key, only_fut = next(iter(self._pending_by_correlation.items()))
+            if not corr or corr != only_key:
+                fut = only_fut
         if fut is not None:
             self._forget_waiter(fut)
             if not fut.done():

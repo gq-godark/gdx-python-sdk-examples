@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import hashlib
+import hmac
 import logging
 import os
 import time
@@ -73,6 +75,20 @@ from .ws_admit_error_code import is_ws_admit_code, resolve_ws_admit_message
 TStream = TypeVar("TStream")
 
 logger = logging.getLogger("godark")
+
+
+def sign_websocket_login(secret: str, timestamp_ms: int) -> str:
+    """Base64 HMAC-SHA256 of ``{timestamp}GET/ws/v1``.
+
+    The HMAC key is SHA-256 of the UTF-8 API secret, matching the edge.
+    """
+    mac_key = hashlib.sha256(secret.encode()).digest()
+    digest = hmac.new(
+        mac_key,
+        f"{timestamp_ms}GET/ws/v1".encode(),
+        hashlib.sha256,
+    ).digest()
+    return base64.b64encode(digest).decode("ascii")
 
 
 def _unknown_place_transport_error(exc: BaseException) -> bool:
@@ -511,8 +527,17 @@ class GodarkClient:
         self._transport.on_disconnect = self._on_transport_disconnect
         self._transport.on_stale = self._on_transport_stale
 
-        auth_token = await self._resolve_ws_login_token()
-        auth_result = await self._transport.authenticate(auth_token)
+        if self._api_key_id and self._api_secret and self._passphrase:
+            timestamp_ms = int(time.time() * 1000)
+            auth_result = await self._transport.authenticate_signed(
+                self._api_key_id,
+                self._passphrase,
+                timestamp_ms,
+                sign_websocket_login(self._api_secret, timestamp_ms),
+            )
+        else:
+            auth_token = await self._resolve_ws_login_token()
+            auth_result = await self._transport.authenticate(auth_token)
         if not auth_result.get("success"):
             await self._transport.disconnect()
             raise AuthenticationError(auth_result.get("error", "authentication failed"))
@@ -1622,6 +1647,33 @@ class GodarkClient:
         """Decrypt and dispatch an encrypted push frame."""
         self._dispatch_encrypted_push_in_order(msg)
 
+    def _ack_type_matches_expected(self, message_type: str, expected_ack_type: str) -> bool:
+        if message_type == expected_ack_type:
+            return True
+        # Some deployments echo generic ``ack`` for batch commands and Get Order.
+        return message_type == "ack" and expected_ack_type in (
+            "batch_cancel_ack",
+            "batch_modify_ack",
+            "mass_quote_ack",
+            "get_order",
+        )
+
+    def _ack_matches_inflight(self, message_type: str, msg: dict) -> bool:
+        """Whether this ack may complete the in-flight encrypted command.
+
+        Correlation may be echoed as decimal or hex. When those keys differ and
+        only one command is in flight, that waiter's expected ack type is used.
+        """
+        key = EdgeTransport._normalize_correlation_key(msg.get("correlation_id"))
+        expected = self._expected_ack_by_correlation.get(key) if key else None
+        if expected is None and len(self._expected_ack_by_correlation) == 1:
+            expected = next(iter(self._expected_ack_by_correlation.values()))
+        if expected is None:
+            expected = self._inflight_response_type
+        if expected is None:
+            return message_type == "ack"
+        return self._ack_type_matches_expected(message_type, expected)
+
     def _dispatch_encrypted_push_in_order(self, msg: dict) -> None:
         message_type = msg.get("message_type", "")
 
@@ -1643,7 +1695,8 @@ class GodarkClient:
                 msg["_decrypted_plaintext"] = self._decrypt_push_body(msg, message_type)
             except Exception as e:
                 msg["_decrypt_error"] = str(e)
-            self._transport.resolve_command(msg)
+            if self._ack_matches_inflight(message_type, msg):
+                self._transport.resolve_command(msg)
             return
 
         # Skip push types we don't have an AAD enum value for. The server
