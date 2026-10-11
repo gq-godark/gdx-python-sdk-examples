@@ -41,8 +41,7 @@ asyncio.run(main())
 
 `base_url=` may omit the `/ws/v1` suffix — the SDK appends it.
 
-`connect()` exchanges the API key for a REST `client_credentials` access token
-(`POST /auth/token`) and sends that token on WebSocket `op: login`. The login
+Key-pair WebSocket login signs `{timestamp}GET/ws/v1` with HMAC-SHA256 and sends `api_key`, passphrase, timestamp, and signature. It does not mint or use a REST access token. The login
 frame is not `key:secret:passphrase`.
 
 `/ws/v1` subscribe channels are `orders`, `positions`, `volume`,

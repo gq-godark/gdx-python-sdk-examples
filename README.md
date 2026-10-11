@@ -110,7 +110,7 @@ bash scripts/package.sh
 
 Prices, sizes, quote notional, min fill, trigger, take-profit, and stop-loss are **strings**. `int`, `float`, and `bool` raise `TypeError`.
 
-WebSocket `op: login` uses the REST `client_credentials` **access token**. The socket does not take `key:secret:passphrase`. `GodarkClient.connect()` calls `POST /auth/token` and logs in with `access_token`.
+Key-pair WebSocket login signs `{timestamp}GET/ws/v1` with HMAC-SHA256 and sends `api_key`, passphrase, timestamp, and signature. It does not mint or use a REST access token. REST clients authenticate separately through `POST /api/v1/auth/token`.
 
 `/ws/v1` channels are `orders`, `positions`, `volume`, `open_interest`, and `funding_rate`. Trades and L2 are not on this socket.
 

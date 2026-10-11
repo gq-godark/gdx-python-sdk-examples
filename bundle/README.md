@@ -66,7 +66,7 @@ pip install wheels/godark-*.whl
 
 Prices, sizes, quote notional, min fill, trigger, take-profit, and stop-loss are strings. `int`, `float`, and `bool` raise `TypeError`.
 
-WebSocket login is the REST `client_credentials` access token, not `key:secret:passphrase`. `connect()` obtains that token.
+Key-pair WebSocket login signs `{timestamp}GET/ws/v1` with HMAC-SHA256 and sends `api_key`, passphrase, timestamp, and signature. It does not mint or use a REST access token. REST clients authenticate separately through `POST /api/v1/auth/token`.
 
 Subscribe on `/ws/v1` to `orders`, `positions`, `volume`, `open_interest`, and `funding_rate`. Trades and L2 are not on this socket.
 
