@@ -679,7 +679,13 @@ class GodarkClient:
             ack = await self._send_encrypted_order("place", symbol_id, plaintext, corr_id)
         except BaseException as exc:
             self._cancel_place_outcome_waiter(waiter)
-            if coid and _unknown_place_transport_error(exc):
+            if _unknown_place_transport_error(exc):
+                if not coid:
+                    from .errors import UnknownOutcome
+
+                    raise UnknownOutcome(
+                        "place outcome unknown; no client_order_id to query; do not retry the place"
+                    ) from exc
                 return await _order_recovery.resolve_unknown_place(
                     lambda: self.get_order_by_client_id(coid),
                     exc,

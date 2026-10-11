@@ -38,21 +38,35 @@ def place_absent_error() -> OrderError:
 
 
 def order_row_from_query(variant: str, parsed: object) -> OrderRow:
-    """Turn a decrypted Get Order body into a row, or the shared not-found error."""
+    """Turn a decrypted Get Order body into a row.
+
+    Only an explicit ``ORDER_NOT_FOUND`` acknowledgement proves absence.
+    Malformed bodies and unexpected variants leave the place outcome unknown.
+    """
     if variant == "ack":
         if isinstance(parsed, dict) and not parsed.get("success", True):
             from .order_error_code import make_order_error_from_json
 
             raw_code = parsed.get("error_code")
-            raise make_order_error_from_json(
+            error = make_order_error_from_json(
                 parsed.get("reject_text") or parsed.get("message"),
                 str(raw_code) if raw_code is not None else None,
             )
-        raise OrderError("unexpected Get Order acknowledgement")
+            if is_order_not_found(error):
+                raise error
+            raise UnknownOutcome(
+                "place outcome is unknown because Get Order returned a rejection "
+                "other than ORDER_NOT_FOUND"
+            ) from error
+        raise UnknownOutcome("place outcome is unknown because Get Order returned an invalid ack")
     if variant != "get_order" or not isinstance(parsed, OrderRow):
-        raise order_not_found_error()
+        raise UnknownOutcome(
+            f"place outcome is unknown because Get Order returned an unexpected {variant!r} reply"
+        )
     if not parsed.order_id or parsed.order_id == "0":
-        raise order_not_found_error()
+        raise UnknownOutcome(
+            "place outcome is unknown because Get Order returned a malformed order row"
+        )
     return parsed
 
 
@@ -78,4 +92,12 @@ async def resolve_unknown_place(
         raise UnknownOutcome(
             "place outcome is unknown because Get Order failed; do not retry the place"
         ) from exc
+    status = str(row.status).upper()
+    if status == "REJECTED":
+        code = getattr(row, "reject_reason_code", None)
+        raise OrderError(
+            "order rejected",
+            error_code=str(code) if code is not None else "REJECTED",
+            user_message="order rejected",
+        ) from original
     return OrderAck(order_id=str(row.order_id), success=True, sequence="")
