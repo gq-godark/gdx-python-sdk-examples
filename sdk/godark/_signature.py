@@ -25,6 +25,6 @@ def sign_request(
 ) -> str:
     """Base64 HMAC-SHA256 of ``{timestamp_ms}{METHOD}{path}{body}``."""
     mac_key = hashlib.sha256(secret.encode("utf-8")).digest()
-    message = f"{timestamp_ms}{method}{path}".encode("utf-8") + body
+    message = f"{timestamp_ms}{method}{path}".encode() + body
     digest = hmac.new(mac_key, message, hashlib.sha256).digest()
     return base64.b64encode(digest).decode("ascii")

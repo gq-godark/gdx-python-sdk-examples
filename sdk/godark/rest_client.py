@@ -37,6 +37,7 @@ from .types import (
     OpenOrdersSnapshot,
     OrderAck,
     OrderRow,
+    PlaceOrderOptions,
     PositionsSnapshot,
 )
 
@@ -527,12 +528,24 @@ class GodarkRestClient:
             raise OrderError(f"expected account_margin_update, got {variant}")
         return parsed
 
+    async def get_time(self) -> dict[str, Any]:
+        """``GET /api/v1/time`` — public server clock (no connect required)."""
+        return await self._http.time_public()
+
+    async def get_instruments(self) -> dict[str, Any]:
+        """``GET /api/v1/instruments`` — public instrument metadata."""
+        return await self._http.instruments_public()
+
+    async def get_rate_limits(self) -> dict[str, Any]:
+        """``GET /api/v1/rate-limits`` — public rate-limit policy."""
+        return await self._http.rate_limits_public()
+
     async def place_order(
         self,
         symbol: str,
         side: str | Side,
         *,
-        quantity: str,
+        quantity: str | None,
         type: str | OrderType | None = None,
         order_type: str | OrderType | None = None,
         price: str | None = None,
@@ -540,6 +553,7 @@ class GodarkRestClient:
         aon: bool = False,
         min_fill_size: str | None = None,
         expiry_time: int | None = None,
+        options: PlaceOrderOptions | None = None,
         client_order_id: str | None = None,
     ) -> OrderAck:
         """Place order. Accept docs alias ``type=`` or ``order_type=``.
@@ -571,6 +585,7 @@ class GodarkRestClient:
             min_fill_size=min_fill_size,
             expiry_time=expiry_time,
             correlation_id_bytes=corr_id,
+            options=options,
             timestamp=_timestamp_ns(),
             scale=self._resolve_scale(symbol),
             client_order_id=coid or None,
