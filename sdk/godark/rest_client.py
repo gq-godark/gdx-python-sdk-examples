@@ -12,7 +12,6 @@ from typing import Any, Literal
 import httpx
 
 from . import _order_recovery, _proto
-from ._access_token import account_from_access_token_jwt
 from ._hpke import SealedSession, nonce_from_u64, pinned_sequencer_static_pub
 from ._identity import account_to_bytes
 from ._rest_transport import RestTransport
@@ -123,11 +122,14 @@ def _unknown_rest_place_error(exc: BaseException) -> bool:
 
 class GodarkRestClient:
     """
-    REST client for API-key auth, encrypted trading, and trading read endpoints.
+    REST client for HMAC-signed API-key requests, encrypted trading, and reads.
 
-    Identity comes from the JWT ``sub`` claim returned by ``POST /auth/token``.
-    Session-only platform routes such as ``GET /auth/me`` are intentionally not
-    exposed here — they require a browser session JWT, not an API key token.
+    Protected requests are signed per call. The edge resolves the account from
+    the API key and does not return it, so ``connect()`` keeps the account
+    passed to the constructor or ``GODARK_ACCOUNT`` / ``GDX_ACCOUNT``. That
+    account must be the one the key belongs to. Public GETs
+    (``/api/v1/time``, ``/api/v1/instruments``, ``/api/v1/rate-limits``) stay
+    unsigned.
     """
 
     def __init__(
@@ -155,14 +157,12 @@ class GodarkRestClient:
             self._api_key_id = api_key_id
             self._api_secret = api_secret
             self._passphrase = resolved_passphrase
-            self._auth_token: str | None = None
         elif api_key is not None:
             if passphrase is not None and str(passphrase).strip() != "":
                 raise ValueError("passphrase must not be set when using legacy api_key")
             self._api_key_id = None
             self._api_secret = None
             self._passphrase = None
-            self._auth_token = api_key
         else:
             raise ValueError("provide api_key or both api_key_id and api_secret")
 
@@ -172,12 +172,17 @@ class GodarkRestClient:
         self._decimals_map: dict[str, InstrumentDecimals] = (
             load_offline_decimals_map() if symbol_map is None else {}
         )
-        self._http = RestTransport(self._rest_base)
-        self._bearer: str | None = None
+        self._http = RestTransport(
+            self._rest_base,
+            api_key_id=self._api_key_id,
+            api_secret=self._api_secret,
+            passphrase=self._passphrase,
+        )
         if account is not None and user_uuid is not None:
             raise ValueError("use account, not both account and deprecated user_uuid")
-        self._account = account or user_uuid or _env_account()
-        self._token_scope: str | None = None
+        self._configured_account = account or user_uuid or _env_account()
+        self._account = self._configured_account
+        self._authenticated = False
         env = (
             environment
             if environment is not None
@@ -191,12 +196,9 @@ class GodarkRestClient:
         self._next_request_id = 1
 
     @property
-    def bearer_token(self) -> str | None:
-        return self._bearer
-
-    @property
-    def token_scope(self) -> str | None:
-        return self._token_scope
+    def authenticated(self) -> bool:
+        """True after ``connect()`` has a signing key and an account."""
+        return self._authenticated
 
     @property
     def account_str(self) -> str | None:
@@ -232,48 +234,30 @@ class GodarkRestClient:
     async def connect(self) -> None:
         if not self._user_symbol_map:
             self._symbol_map, self._decimals_map = await load_instruments_from_edge(self._rest_base)
-        if self._api_key_id is not None:
-            auth_data = await self._http.auth_token(
-                grant_type="client_credentials",
-                client_id=self._api_key_id,
-                client_secret=self._api_secret,
-                passphrase=self._passphrase,
-            )
-        else:
-            auth_data = await self._http.auth_token(token=self._auth_token)
-        self._bearer = auth_data.get("access_token") or auth_data.get("token")
-        if not self._bearer:
-            raise SessionError("auth/token missing access_token/token")
-        self._token_scope = auth_data.get("scope")
-        resolved: str | None = None
-        account = auth_data.get("account")
-        if isinstance(account, str) and account.strip():
-            resolved = account.strip()
-        if not resolved:
-            parsed = account_from_access_token_jwt(self._bearer)
-            if parsed is not None:
-                resolved = str(parsed)
-        if not resolved and self._account:
-            resolved = self._account
-        if not resolved:
+        if not (self._api_key_id and self._api_secret and self._passphrase):
             raise SessionError(
-                "REST auth succeeded but account missing; JWT sub and fallback account both absent"
+                "REST requires api_key_id, api_secret, and passphrase to sign requests"
             )
-        self._account = resolved
+        # The edge does not echo the account. Keep an explicit constructor or
+        # env value; do not invent one from a removed token response.
+        account = self._configured_account or _env_account()
+        if not account:
+            raise SessionError(
+                "REST requires the account the API key belongs to "
+                "(pass account= or set GODARK_ACCOUNT / GDX_ACCOUNT). "
+                "The edge resolves the account from the key and does not return it."
+            )
         try:
-            account_to_bytes(resolved)
+            account_to_bytes(account)
         except ValueError as exc:
-            raise SessionError(f"REST auth returned invalid account: {exc}") from exc
+            raise SessionError(f"invalid account: {exc}") from exc
+        self._account = account
+        self._authenticated = True
 
     async def disconnect(self) -> None:
-        try:
-            if self._bearer:
-                await self._http.revoke_token(bearer=self._bearer)
-        finally:
-            self._bearer = None
-            self._account = None
-            self._token_scope = None
-            await self._http.aclose()
+        self._authenticated = False
+        self._account = None
+        await self._http.aclose()
 
     async def __aenter__(self) -> GodarkRestClient:
         await self.connect()
@@ -294,7 +278,7 @@ class GodarkRestClient:
         header_leverage: int | None = None,
         post_path: str | None = None,
     ) -> tuple[SealedSession, dict[str, Any]]:
-        if not self._bearer:
+        if not self._authenticated:
             raise SessionError("not authenticated – call connect() first")
         recipient = pinned_sequencer_static_pub(self._hpke_pin_hex)
         account = self._account_bytes()
@@ -331,25 +315,21 @@ class GodarkRestClient:
             body["header"]["leverage"] = header_leverage
 
         if route == "post_orders":
-            raw = await self._http.post_encrypted_order(bearer=self._bearer, body=body)
+            raw = await self._http.post_encrypted_order(body=body)
         elif route == "post_leverage":
-            raw = await self._http.post_encrypted_leverage(bearer=self._bearer, body=body)
+            raw = await self._http.post_encrypted_leverage(body=body)
         elif route == "post_path":
             if not post_path:
                 raise ValueError("post_path route requires post_path")
-            raw = await self._http.post_encrypted(path=post_path, bearer=self._bearer, body=body)
+            raw = await self._http.post_encrypted(path=post_path, body=body)
         elif route == "delete":
             if not order_id:
                 raise ValueError("delete route requires order_id")
-            raw = await self._http.delete_encrypted_order(
-                bearer=self._bearer, order_id=order_id, body=body
-            )
+            raw = await self._http.delete_encrypted_order(order_id=order_id, body=body)
         else:
             if not order_id:
                 raise ValueError("patch route requires order_id")
-            raw = await self._http.patch_encrypted_order(
-                bearer=self._bearer, order_id=order_id, body=body
-            )
+            raw = await self._http.patch_encrypted_order(order_id=order_id, body=body)
         return sealed, raw
 
     async def _send_encrypted(
@@ -478,7 +458,7 @@ class GodarkRestClient:
         header_symbol_id = self._symbol_map.get("BTC-USDC-PERP")
         if header_symbol_id is None:
             header_symbol_id = next(iter(self._symbol_map.values()), 1)
-        if not self._bearer:
+        if not self._authenticated:
             raise SessionError("not authenticated – call connect() first")
         recipient = pinned_sequencer_static_pub(self._hpke_pin_hex)
         account = self._account_bytes()
@@ -509,7 +489,7 @@ class GodarkRestClient:
             "encapped_key": base64.b64encode(encapped).decode("ascii"),
             "request_id": request_id,
         }
-        raw = await self._http.post_encrypted(path=path, bearer=self._bearer, body=body)
+        raw = await self._http.post_encrypted(path=path, body=body)
         if raw.get("encrypted") or raw.get("encrypted_body"):
             return self._decrypt_rest_node_response(raw, sealed)
         raise OrderError(f"expected encrypted snapshot reply for {request_type}")
@@ -675,7 +655,7 @@ class GodarkRestClient:
     async def _fetch_order_row(
         self, *, order_id: int = 0, client_order_id: str | None = None
     ) -> OrderRow:
-        if not self._bearer:
+        if not self._authenticated:
             raise SessionError("not authenticated – call connect() first")
         corr_id = _new_correlation_id()
         plaintext = _proto.build_get_order_proto(

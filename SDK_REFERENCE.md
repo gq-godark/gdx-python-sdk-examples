@@ -54,7 +54,7 @@ The MM examples expect:
 - `GODARK_API_KEY_ID` (required)
 - `GODARK_API_SECRET` (required)
 - `GODARK_EDGE_URL` (optional, defaults to `wss://api.godark-dex.com`)
-- `GODARK_ACCOUNT` (optional base58 32-byte fallback when auth omits `account`)
+- `GODARK_ACCOUNT` (required for REST: the account the API key belongs to; the edge does not return it. Optional WebSocket override when login omits `account`)
 
 Use `.env.example` as the template for your local `.env`. The `examples/dotenv.py`
 helper loads it from the repo root; OS environment variables win over `.env` values.
@@ -81,7 +81,7 @@ helper loads it from the repo root; OS environment variables win over `.env` val
 - `api_key_id`, `api_secret` — required pair (or single `api_key="<id>:<secret>"` token).
 - `passphrase` — required API-key passphrase.
 - `base_url` — host-only WebSocket origin; SDK appends `/ws/v1`. Falls back to `GODARK_EDGE_URL` / `GDX_EDGE_URL` then production.
-- `account` — fallback used when auth omits the account; falls back to `GODARK_ACCOUNT` / `GDX_ACCOUNT`.
+- `account` — WebSocket fallback when login omits the account; also `GODARK_ACCOUNT` / `GDX_ACCOUNT`. REST requires this value because the edge does not echo the account.
 - `hpke_static_public_key_hex` — pinned sequencer HPKE static key (64 hex); defaults to `GDX_HPKE_STATIC_PUBLIC_KEY` and aliases.
 - `auto_reconnect=True` — automatically reconnect after transport drops.
 - `symbol_map=None` — override the default symbol-name → numeric-id table.
@@ -391,9 +391,14 @@ REST operations:
 - Public reads (no `connect()` required): `get_funding_rates()`,
   `get_open_interest()`, and `get_volume()`
 
-Construct with `rest_base_url=` (not `base_url=`). `connect()` is
-`client_credentials` and stores the access token. `place_order` is
-keyword-only after `side`:
+Construct with `rest_base_url=` (not `base_url=`) plus `api_key_id`,
+`api_secret`, `passphrase`, and `account` (or `GODARK_ACCOUNT`). `connect()`
+does not call `POST /api/v1/auth/token`. Later protected calls send
+`API-Key`, `API-Passphrase`, `API-Timestamp`, and `API-Signature`. The HMAC
+key is the raw SHA-256 of the API secret. The signed message is
+`{timestamp_ms}{METHOD}{path including query}{raw body}`. Public
+`GET /api/v1/time`, `/instruments`, and `/rate-limits` are unsigned.
+`place_order` is keyword-only after `side`:
 
 ```python
 await client.place_order(

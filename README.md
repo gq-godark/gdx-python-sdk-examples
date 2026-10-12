@@ -54,18 +54,22 @@ Optional:
 - `GODARK_EDGE_URL` — override the edge URL (default: public testnet `wss://api.godark-dex.com` via the SDK Testnet environment preset).
 - `GDX_HPKE_STATIC_PUBLIC_KEY` — sequencer HPKE static public key (64 hex). Required for **localnet/devnet** encrypted trading Aliases: `GDX_HPKE_STATIC_PUBKEY`, `GODARK_HPKE_STATIC_PUBLIC_KEY`, `VITE_GDX_HPKE_STATIC_PUBKEY`.
 
-Some local edges require a base58 32-byte account fallback; set
-`GODARK_ACCOUNT` when auth does not return `account`.
+REST does not learn the account from the edge. Set `GODARK_ACCOUNT` to the
+account the API key belongs to. The local stack account is
+`4uQeVj5tqViQh7yWWGStvkEG1Zmhx6uasJtWCJziofM`. WebSocket login still returns
+`account` when the edge includes it; `GODARK_ACCOUNT` overrides that value.
 
 ## Localnet (`gdx up`)
 
-Against a local stack, set in `.env`:
+Against a local stack, WebSocket login can use the static key:
 
 ```bash
 GODARK_EDGE_URL=ws://127.0.0.1:13300
 GODARK_API_KEY=test-key-1
 GDX_HPKE_STATIC_PUBLIC_KEY=1d61f116451fdfda1aa4aaf50b7200c3b362d0445bfa2d7ef1f80b3b8881a533
 ```
+
+REST signs each protected request, so it needs `GODARK_API_KEY_ID`, `GODARK_API_SECRET`, `GODARK_PASSPHRASE`, and `GODARK_ACCOUNT`. The local account is `4uQeVj5tqViQh7yWWGStvkEG1Zmhx6uasJtWCJziofM`. The static `test-key-1` value cannot sign REST.
 
 Fund the default user: `gdx fund 00000000-0000-4000-8000-000000000001`. Copy `VITE_GDX_HPKE_STATIC_PUBKEY` from `gdx-web/.env.localnet` if your pin differs.
 
@@ -110,7 +114,7 @@ bash scripts/package.sh
 
 Prices, sizes, quote notional, min fill, trigger, take-profit, and stop-loss are **strings**. `int`, `float`, and `bool` raise `TypeError`.
 
-Key-pair WebSocket login signs `{timestamp}GET/ws/v1` with HMAC-SHA256 and sends `api_key`, passphrase, timestamp, and signature. It does not mint or use a REST access token. REST clients authenticate separately through `POST /api/v1/auth/token`.
+Key-pair WebSocket login signs `{timestamp}GET/ws/v1` with HMAC-SHA256 and sends `api_key`, passphrase, timestamp, and signature. It does not mint or use a REST access token. Protected REST signs every request the same way: `API-Key`, `API-Passphrase`, `API-Timestamp` (unix milliseconds), and `API-Signature` (base64). The HMAC key is the raw SHA-256 of the API secret. The message is `{timestamp_ms}{METHOD}{path including query}{raw body}`. `GET /api/v1/time`, `/instruments`, and `/rate-limits` stay unsigned. There is no `POST /api/v1/auth/token`.
 
 `/ws/v1` channels are `orders`, `positions`, `volume`, `open_interest`, and `funding_rate`. Trades and L2 are not on this socket.
 
@@ -128,9 +132,10 @@ rest = GodarkRestClient(
     api_key_id=os.environ["GODARK_API_KEY_ID"],
     api_secret=os.environ["GODARK_API_SECRET"],
     passphrase=os.environ["GODARK_PASSPHRASE"],
+    account=os.environ["GODARK_ACCOUNT"],
     rest_base_url=os.environ.get("GODARK_REST_URL", "https://api.godark-dex.com"),
 )
-await rest.connect()  # client_credentials → access token
+await rest.connect()  # signs later calls; pass account= or GODARK_ACCOUNT
 positions = await rest.get_positions()
 
 async with GodarkClient(
@@ -157,7 +162,7 @@ async with GodarkClient(
 |--------|---------|
 | `examples/quickstart.py` | Minimal connect → `subscribe(["orders"])` → LIMIT sell (string price) → cancel |
 | `examples/full_trader_example.py` | Callbacks, string place / modify / cancel, mass-quote, session summary |
-| `examples/rest_client_example.py` | REST `client_credentials` auth, account reads, positions |
+| `examples/rest_client_example.py` | Signed REST, account reads, positions |
 | `examples/full_trader_rest.py` | REST snapshots and keyword `place_order` / modify / cancel |
 
 The trading samples place post-only **`LIMIT`** orders only. They read a live mark (or exit without placing) and cancel only the order that process just placed.

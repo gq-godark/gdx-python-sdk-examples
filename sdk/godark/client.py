@@ -5,8 +5,6 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
-import hashlib
-import hmac
 import logging
 import os
 import time
@@ -78,17 +76,13 @@ logger = logging.getLogger("godark")
 
 
 def sign_websocket_login(secret: str, timestamp_ms: int) -> str:
-    """Base64 HMAC-SHA256 of ``{timestamp}GET/ws/v1``.
+    """Base64 HMAC-SHA256 of ``{timestamp}GET/ws/v1`` with an empty body.
 
     The HMAC key is SHA-256 of the UTF-8 API secret, matching the edge.
     """
-    mac_key = hashlib.sha256(secret.encode()).digest()
-    digest = hmac.new(
-        mac_key,
-        f"{timestamp_ms}GET/ws/v1".encode(),
-        hashlib.sha256,
-    ).digest()
-    return base64.b64encode(digest).decode("ascii")
+    from ._signature import sign_request
+
+    return sign_request(secret, timestamp_ms, "GET", "/ws/v1", b"")
 
 
 def _unknown_place_transport_error(exc: BaseException) -> bool:
@@ -2029,28 +2023,11 @@ class GodarkClient:
         return InstrumentDecimals(price_decimals=8, quantity_decimals=8)
 
     async def _resolve_ws_login_token(self) -> str:
-        """Return the WebSocket login token (JWT for key triple, opaque for legacy)."""
-        if self._api_key_id is None:
-            if not self._auth_token:
-                raise AuthenticationError("missing login token")
-            return self._auth_token
+        """Return the legacy opaque WebSocket login token.
 
-        from ._rest_transport import RestTransport
-        from .rest_client import _ws_origin_to_http_rest
-
-        http = RestTransport(_ws_origin_to_http_rest(self._base_url))
-        try:
-            auth_data = await http.auth_token(
-                grant_type="client_credentials",
-                client_id=self._api_key_id,
-                client_secret=self._api_secret,
-                passphrase=self._passphrase,
-            )
-        finally:
-            await http.aclose()
-
-        token = auth_data.get("access_token")
-        if not isinstance(token, str) or not token:
-            raise AuthenticationError("auth/token response missing access_token")
-        self._auth_token = token
-        return token
+        Key-pair login does not use this path. ``connect()`` signs
+        ``GET /ws/v1`` instead.
+        """
+        if not self._auth_token:
+            raise AuthenticationError("missing login token")
+        return self._auth_token

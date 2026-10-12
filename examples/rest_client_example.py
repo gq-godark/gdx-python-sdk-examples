@@ -7,6 +7,7 @@ For encrypted place/modify/cancel over REST (one-shot HPKE), see full_trader_res
 
 Environment:
   GODARK_API_KEY_ID, GODARK_API_SECRET, GODARK_PASSPHRASE
+  GODARK_ACCOUNT — account the key belongs to (the edge does not return it)
   GODARK_REST_URL (optional; default https://api.godark-dex.com)
 """
 
@@ -26,10 +27,13 @@ async def main() -> int:
     api_key_id = os.environ.get("GODARK_API_KEY_ID", "").strip()
     api_secret = os.environ.get("GODARK_API_SECRET", "").strip()
     passphrase = os.environ.get("GODARK_PASSPHRASE", "").strip()
-    if not api_key_id or not api_secret or not passphrase:
+    account = os.environ.get("GODARK_ACCOUNT", "").strip()
+    if not api_key_id or not api_secret or not passphrase or not account:
         print(
-            "Missing credentials: set GODARK_API_KEY_ID, GODARK_API_SECRET and "
-            "GODARK_PASSPHRASE (e.g. in a .env file at the repo root).",
+            "Missing credentials: set GODARK_API_KEY_ID, GODARK_API_SECRET, "
+            "GODARK_PASSPHRASE, and GODARK_ACCOUNT (the account the key belongs "
+            "to; the edge does not return it). Local account: "
+            "4uQeVj5tqViQh7yWWGStvkEG1Zmhx6uasJtWCJziofM",
             file=sys.stderr,
         )
         return 1
@@ -38,13 +42,14 @@ async def main() -> int:
         "api_key_id": api_key_id,
         "api_secret": api_secret,
         "passphrase": passphrase,
+        "account": account,
     }
     if rest := os.environ.get("GODARK_REST_URL", "").strip():
         rest_kwargs["rest_base_url"] = rest
 
     client = GodarkRestClient(**rest_kwargs)
     try:
-        print("connecting (REST auth/token)...")
+        print("connecting (signed REST)...")
         await client.connect()
 
         positions = await client.get_positions()

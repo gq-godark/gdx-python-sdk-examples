@@ -152,7 +152,7 @@ def open_order_ids(snap) -> set[str]:
 
 
 async def read_book(rest: GodarkRestClient):
-    if not rest.bearer_token:
+    if not rest.authenticated:
         await rest.connect()
     orders = await rest.get_open_orders()
     positions = await rest.get_positions()

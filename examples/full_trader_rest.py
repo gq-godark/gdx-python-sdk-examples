@@ -37,7 +37,6 @@ async def main() -> int:
     kid = get_first("GODARK_API_KEY_ID", "GDX_API_KEY_ID")
     secret = get_first("GODARK_API_SECRET", "GDX_API_SECRET")
     pp = get_first("GODARK_PASSPHRASE", "GDX_PASSPHRASE")
-    api_key = get_first("GODARK_API_KEY", "GDX_API_KEY")
     identity_kwargs: dict = {}
     if account := get_first("GODARK_ACCOUNT", "GDX_ACCOUNT"):
         identity_kwargs["account"] = account
@@ -51,6 +50,14 @@ async def main() -> int:
                 file=sys.stderr,
             )
             return 1
+        if "account" not in identity_kwargs and "user_uuid" not in identity_kwargs:
+            print(
+                "Set GODARK_ACCOUNT to the account the API key belongs to. "
+                "The edge does not return it. Local account: "
+                "4uQeVj5tqViQh7yWWGStvkEG1Zmhx6uasJtWCJziofM",
+                file=sys.stderr,
+            )
+            return 1
         client = GodarkRestClient(
             api_key_id=kid,
             api_secret=secret,
@@ -58,12 +65,10 @@ async def main() -> int:
             rest_base_url=rest,
             **identity_kwargs,
         )
-    elif api_key:
-        client = GodarkRestClient(api_key=api_key, rest_base_url=rest, **identity_kwargs)
     else:
         print(
-            "Missing credentials: set GODARK_API_KEY_ID, GODARK_API_SECRET and "
-            "GODARK_PASSPHRASE (or GODARK_API_KEY for localnet).",
+            "REST requires GODARK_API_KEY_ID, GODARK_API_SECRET, GODARK_PASSPHRASE, "
+            "and GODARK_ACCOUNT. An opaque GODARK_API_KEY cannot sign requests.",
             file=sys.stderr,
         )
         return 1
@@ -74,7 +79,7 @@ async def main() -> int:
     code = 1
     try:
         async with client:
-            print(f"identity: account={client.account_str} scope={client.token_scope}")
+            print(f"identity: account={client.account_str}")
             _, positions = await read_book(client)
             baseline = position_fingerprint(positions)
             print("open_orders", len((await client.get_open_orders()).rows))
@@ -146,7 +151,7 @@ async def main() -> int:
 async def _flatten_if_needed(rest: GodarkRestClient, baseline: dict, mark: str) -> None:
     """Open a WebSocket session only to send a reduce-only flatten if size appeared."""
     try:
-        if not rest.bearer_token:
+        if not rest.authenticated:
             await rest.connect()
         _, positions = await read_book(rest)
     except Exception:

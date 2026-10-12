@@ -66,7 +66,7 @@ pip install wheels/godark-*.whl
 
 Prices, sizes, quote notional, min fill, trigger, take-profit, and stop-loss are strings. `int`, `float`, and `bool` raise `TypeError`.
 
-Key-pair WebSocket login signs `{timestamp}GET/ws/v1` with HMAC-SHA256 and sends `api_key`, passphrase, timestamp, and signature. It does not mint or use a REST access token. REST clients authenticate separately through `POST /api/v1/auth/token`.
+Key-pair WebSocket login signs `{timestamp}GET/ws/v1` with HMAC-SHA256 and sends `api_key`, passphrase, timestamp, and signature. It does not mint or use a REST access token. Protected REST signs every request the same way: `API-Key`, `API-Passphrase`, `API-Timestamp` (unix milliseconds), and `API-Signature` (base64). The HMAC key is the raw SHA-256 of the API secret. The message is `{timestamp_ms}{METHOD}{path including query}{raw body}`. `GET /api/v1/time`, `/instruments`, and `/rate-limits` stay unsigned. There is no `POST /api/v1/auth/token`. REST also needs `GODARK_ACCOUNT`, the account the key belongs to, because the edge does not return it.
 
 Subscribe on `/ws/v1` to `orders`, `positions`, `volume`, `open_interest`, and `funding_rate`. Trades and L2 are not on this socket.
 
@@ -84,6 +84,7 @@ rest = GodarkRestClient(
     api_key_id=os.environ["GODARK_API_KEY_ID"],
     api_secret=os.environ["GODARK_API_SECRET"],
     passphrase=os.environ["GODARK_PASSPHRASE"],
+    account=os.environ["GODARK_ACCOUNT"],
     rest_base_url=os.environ.get("GODARK_REST_URL", "https://api.godark-dex.com"),
 )
 # await rest.connect(); positions = await rest.get_positions()
