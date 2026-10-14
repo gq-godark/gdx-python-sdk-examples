@@ -235,6 +235,14 @@ async def main() -> int:
                 badges += "  reduce_only=true"
             if u.post_only:
                 badges += "  post_only=true"
+            # Exact decimal strings. Absent fields stay omitted; price is the
+            # submitted limit and is never used as a stand-in for VWAP.
+            if u.avg_fill_price is not None:
+                badges += f"  avg_fill_price={u.avg_fill_price}"
+            if u.trading_fee is not None:
+                badges += f"  trading_fee={u.trading_fee}"
+            if u.realized_pnl is not None:
+                badges += f"  realized_pnl={u.realized_pnl}"
             print(
                 f"ORDER  {u.update_type}  id={u.order_id}  status={u.status}  "
                 f"filled={u.filled_qty}  remaining={u.remaining_qty}{badges}",

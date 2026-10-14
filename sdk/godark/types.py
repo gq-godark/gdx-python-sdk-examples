@@ -135,6 +135,12 @@ class OrderUpdate:
     leverage: int = 0
     #: Realized PnL on closing / terminal fills; omitted when absent on wire.
     realized_pnl: str | None = None
+    #: Volume-weighted average fill price as an exact decimal string.
+    #: Omitted when absent. Never replaced with the limit price.
+    avg_fill_price: str | None = None
+    #: Trading fee on fills as an exact decimal string. Negative values are
+    #: maker rebates. Omitted when absent on the wire.
+    trading_fee: str | None = None
 
     @property
     def user_uuid(self) -> str:

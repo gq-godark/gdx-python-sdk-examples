@@ -235,8 +235,17 @@ Lifecycle event for one order. Fields:
 (`OrderStatus`), `update_type` (`OrderUpdateType`), `price`, `quantity`,
 `filled_qty`, `remaining_qty`, `cum_fill`, `cancel_reason`
 (`CancelReason | None`), `reject_reason` (`str | None`), `correlation_id`,
-`timestamp`, `leverage`, `realized_pnl`.
+`timestamp`, `leverage`, `realized_pnl`, `avg_fill_price`, `trading_fee`.
 
+`price` is the submitted limit price, kept as an exact decimal string.
+`avg_fill_price` is the execution VWAP, also an exact decimal string. It is
+optional and is `None` when the sequencer omits it. Leave it absent; the
+submitted limit lives on `price`.
+
+`trading_fee` is an optional exact decimal string (`None` when absent). A
+positive value is a fee charged. A negative `trading_fee` is a maker rebate.
+
+`realized_pnl` is an optional exact decimal string (`None` when absent).
 `realized_pnl` and `leverage` are populated on closing/terminal fills when the
 sequencer includes them.
 

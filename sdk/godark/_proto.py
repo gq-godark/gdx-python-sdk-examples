@@ -987,6 +987,14 @@ def parse_order_update_proto(data: bytes) -> OrderUpdate:
     if msg.HasField("realized_pnl"):
         realized_pnl = str(msg.realized_pnl)
 
+    avg_fill_price: str | None = None
+    if msg.HasField("avg_fill_price"):
+        avg_fill_price = str(msg.avg_fill_price)
+
+    trading_fee: str | None = None
+    if msg.HasField("trading_fee"):
+        trading_fee = str(msg.trading_fee)
+
     from .enums import OrderStatus, OrderUpdateType, Side
 
     return OrderUpdate(
@@ -1010,6 +1018,8 @@ def parse_order_update_proto(data: bytes) -> OrderUpdate:
         timestamp=int(msg.timestamp),
         leverage=int(msg.leverage),
         realized_pnl=realized_pnl,
+        avg_fill_price=avg_fill_price,
+        trading_fee=trading_fee,
     )
 
 
