@@ -1496,6 +1496,11 @@ class GodarkClient:
                 )
             raise OrderError(f"Expected batch_modify_ack, got {parsed.get('type')}")
 
+        if parsed.get("error_code") is not None:
+            raise make_order_error_from_json(
+                parsed.get("reject_text"),
+                str(parsed["error_code"]),
+            )
         results = [
             BatchModifyLegResult(
                 order_id=str(r["order_id"]),

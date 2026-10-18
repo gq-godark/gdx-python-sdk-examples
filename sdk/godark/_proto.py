@@ -880,13 +880,18 @@ def parse_batch_modify_ack(data: bytes) -> dict[str, Any]:
                 "error_code": r.error_code if r.HasField("error_code") else None,
             }
         )
-    return {
+    out: dict[str, Any] = {
         "type": "batch_modify_ack",
         "node_id": a.node_id,
         "sequence": a.sequence,
         "correlation_id": a.correlation_id,
         "results": results,
     }
+    if a.HasField("error_code"):
+        out["error_code"] = a.error_code
+    if a.HasField("reject_text"):
+        out["reject_text"] = a.reject_text
+    return out
 
 
 def _parse_count_ack_message(
