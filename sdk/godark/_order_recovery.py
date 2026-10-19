@@ -93,6 +93,10 @@ async def resolve_unknown_place(
             "place outcome is unknown because Get Order failed; do not retry the place"
         ) from exc
     status = str(row.status).upper()
+    if status in {"", "UNSPECIFIED"}:
+        raise UnknownOutcome(
+            "place outcome is unknown because Get Order returned an unrecognized status"
+        ) from original
     if status == "REJECTED":
         code = getattr(row, "reject_reason_code", None)
         raise OrderError(

@@ -118,7 +118,10 @@ def _unknown_rest_place_error(exc: BaseException) -> bool:
     """HTTP timeout, transport failure, or 5xx before a definitive place ack."""
     if isinstance(exc, (httpx.TimeoutException, httpx.TransportError)):
         return True
-    return isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code >= 500
+    if not isinstance(exc, httpx.HTTPStatusError):
+        return False
+    code = exc.response.status_code
+    return code == 408 or code in {500, 502, 503, 504}
 
 
 class GodarkRestClient:

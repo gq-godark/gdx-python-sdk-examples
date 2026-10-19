@@ -315,8 +315,13 @@ def build_place_order_proto(
         place.stop_loss_price = format_decimal(opts.stop_loss_price, scale.price_decimals)
     if opts.slippage_bps is not None:
         place.slippage_bps = opts.slippage_bps
-    if client_order_id is not None and str(client_order_id).strip():
-        place.client_order_id = str(client_order_id).strip()
+    if client_order_id is not None:
+        coid = str(client_order_id).strip()
+        if not coid:
+            raise ValueError("client_order_id must not be blank")
+        if len(coid) > 64 or not all(c.isalnum() or c in "_-" for c in coid):
+            raise ValueError("client_order_id must be 1..=64 characters of [A-Za-z0-9_-]")
+        place.client_order_id = coid
 
     return place.SerializeToString()
 

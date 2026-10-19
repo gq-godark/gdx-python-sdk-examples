@@ -44,6 +44,7 @@ class OrderStatus(str, Enum):
     FILLED = "FILLED"
     CANCELLED = "CANCELLED"
     REJECTED = "REJECTED"
+    TRIGGERED = "TRIGGERED"
 
 
 class OrderUpdateType(str, Enum):
@@ -110,6 +111,7 @@ _ORDER_STATUS_FROM_PROTO: dict[int, OrderStatus] = {
     3: OrderStatus.FILLED,
     4: OrderStatus.CANCELLED,
     5: OrderStatus.REJECTED,
+    6: OrderStatus.TRIGGERED,
 }
 
 _ORDER_UPDATE_TYPE_FROM_PROTO: dict[int, OrderUpdateType] = {
@@ -231,8 +233,8 @@ def time_in_force_from_proto(value: int) -> TimeInForce:
     return _TIME_IN_FORCE_FROM_PROTO[value]
 
 
-def order_status_from_proto(value: int) -> OrderStatus:
-    return _ORDER_STATUS_FROM_PROTO[value]
+def order_status_from_proto(value: int) -> OrderStatus | None:
+    return _ORDER_STATUS_FROM_PROTO.get(value)
 
 
 def order_update_type_from_proto(value: int) -> OrderUpdateType:
