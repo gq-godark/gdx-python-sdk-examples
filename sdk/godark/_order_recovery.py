@@ -87,7 +87,9 @@ def order_row_from_query(variant: str, parsed: object) -> OrderRow:
         raise UnknownOutcome(
             f"place outcome is unknown because Get Order returned an unexpected {variant!r} reply"
         )
-    if not parsed.order_id or parsed.order_id == "0":
+    # An admission reject read by client id has no order, so its id is 0.
+    rejected = str(parsed.status or "").strip().upper() == OrderStatus.REJECTED.value
+    if not rejected and (not parsed.order_id or parsed.order_id == "0"):
         raise UnknownOutcome(
             "place outcome is unknown because Get Order returned a malformed order row"
         )
@@ -131,9 +133,11 @@ async def resolve_unknown_place(
         ) from original
     if status == OrderStatus.REJECTED.value:
         code = getattr(row, "reject_reason_code", None)
+        if code is not None:
+            from .order_error_code import make_order_error_from_code
+
+            raise make_order_error_from_code(int(code)) from original
         raise OrderError(
-            "order rejected",
-            error_code=str(code) if code is not None else "REJECTED",
-            user_message="order rejected",
+            "order rejected", error_code="REJECTED", user_message="order rejected"
         ) from original
     return OrderAck(order_id=str(row.order_id), success=True, sequence="")
