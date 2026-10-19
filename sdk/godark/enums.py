@@ -56,6 +56,8 @@ class OrderUpdateType(str, Enum):
     MODIFIED = "MODIFIED"
     CANCEL_REJECTED = "CANCEL_REJECTED"
     MODIFY_REJECTED = "MODIFY_REJECTED"
+    #: Sequencer recorded the order; validation is pending and it is not on the book.
+    ACK = "ACK"
 
 
 class PositionUpdateType(str, Enum):
@@ -123,7 +125,43 @@ _ORDER_UPDATE_TYPE_FROM_PROTO: dict[int, OrderUpdateType] = {
     6: OrderUpdateType.MODIFIED,
     7: OrderUpdateType.CANCEL_REJECTED,
     8: OrderUpdateType.MODIFY_REJECTED,
+    9: OrderUpdateType.ACK,
 }
+
+#: Statuses that end an order. A TRIGGERED stop parent is terminal; its child
+#: has its own venue id.
+TERMINAL_ORDER_STATUSES: frozenset[str] = frozenset(
+    {
+        OrderStatus.FILLED.value,
+        OrderStatus.CANCELLED.value,
+        OrderStatus.REJECTED.value,
+        OrderStatus.TRIGGERED.value,
+    }
+)
+
+#: Statuses of an order that can still rest or fill.
+LIVE_ORDER_STATUSES: frozenset[str] = frozenset(
+    {OrderStatus.NEW.value, OrderStatus.PARTIALLY_FILLED.value}
+)
+
+
+def _status_text(status: str | OrderStatus | None) -> str:
+    if status is None:
+        return ""
+    if isinstance(status, OrderStatus):
+        return status.value
+    return str(status).strip().upper()
+
+
+def is_terminal_order_status(status: str | OrderStatus | None) -> bool:
+    """True only for a known terminal status. Empty or unknown is not terminal."""
+    return _status_text(status) in TERMINAL_ORDER_STATUSES
+
+
+def is_live_order_status(status: str | OrderStatus | None) -> bool:
+    """True only for a known live status. Empty or unknown is never live."""
+    return _status_text(status) in LIVE_ORDER_STATUSES
+
 
 _POSITION_UPDATE_TYPE_FROM_PROTO: dict[int, PositionUpdateType] = {
     1: PositionUpdateType.SNAPSHOT,
@@ -237,8 +275,8 @@ def order_status_from_proto(value: int) -> OrderStatus | None:
     return _ORDER_STATUS_FROM_PROTO.get(value)
 
 
-def order_update_type_from_proto(value: int) -> OrderUpdateType:
-    return _ORDER_UPDATE_TYPE_FROM_PROTO[value]
+def order_update_type_from_proto(value: int) -> OrderUpdateType | None:
+    return _ORDER_UPDATE_TYPE_FROM_PROTO.get(value)
 
 
 def position_update_type_from_proto(value: int) -> PositionUpdateType:

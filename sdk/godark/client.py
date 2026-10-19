@@ -42,7 +42,7 @@ from .errors import (
     SessionError,
     TimeoutError,
 )
-from .order_error_code import make_order_error_from_json
+from .order_error_code import make_order_error_from_json, raise_whole_request_reject
 from .types import (
     AccountMarginUpdate,
     BalanceUpdate,
@@ -648,7 +648,7 @@ class GodarkClient:
         otype_str = order_type.value if isinstance(order_type, OrderType) else order_type
         tif_str = time_in_force.value if isinstance(time_in_force, TimeInForce) else time_in_force
         corr_id = _new_correlation_id()
-        coid = str(client_order_id).strip() if client_order_id else ""
+        coid = _proto.normalize_client_order_id(client_order_id) or ""
 
         plaintext = _proto.build_place_order_proto(
             symbol_id=symbol_id,
@@ -681,7 +681,7 @@ class GodarkClient:
                         "place outcome unknown; no client_order_id to query; do not retry the place"
                     ) from exc
                 return await _order_recovery.resolve_unknown_place(
-                    lambda: self.get_order_by_client_id(coid),
+                    lambda: self._recovery_get_order(coid),
                     exc,
                 )
             raise
@@ -695,10 +695,44 @@ class GodarkClient:
                 raise make_order_error_from_json(update.msg, update.reject_reason)
         return ack
 
+    async def _recovery_get_order(self, coid: str) -> OrderRow:
+        """Get Order by client id after an unknown place.
+
+        A dropped socket is reconnected first when ``auto_reconnect`` is on.
+        The reconnect wait and the query each get a fresh
+        ``command_timeout``; neither reuses the place budget.
+        """
+        budget = self._transport.command_timeout
+        if not self._is_ready():
+            if not self._auto_reconnect or self._intentional_close:
+                raise ConnectionError("disconnected and auto_reconnect is off")
+            await self._wait_until_ready(budget)
+        return await asyncio.wait_for(self.get_order_by_client_id(coid), timeout=budget)
+
+    def _is_ready(self) -> bool:
+        try:
+            self._ensure_ready()
+        except GodarkError:
+            return False
+        return True
+
+    async def _wait_until_ready(self, timeout: float) -> None:
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        while not self._is_ready():
+            if self._intentional_close:
+                raise ConnectionError("client was closed")
+            if loop.time() >= deadline:
+                raise ConnectionError(f"reconnect did not finish within {timeout:g}s")
+            await asyncio.sleep(0.05)
+
     async def cancel_order(self, order_id: str, symbol: str = "BTC-USDC-PERP") -> OrderAck:
         """Cancel an order by ID."""
         self._ensure_ready()
-        symbol_id = self._resolve_symbol(symbol)
+        return await self._cancel_order_on(order_id, self._resolve_symbol(symbol))
+
+    async def _cancel_order_on(self, order_id: str, symbol_id: int) -> OrderAck:
+        self._ensure_ready()
         corr_id = _new_correlation_id()
 
         plaintext = _proto.build_cancel_order_proto(
@@ -723,17 +757,23 @@ class GodarkClient:
 
     async def get_order_by_client_id(self, client_order_id: str) -> OrderRow:
         """Decrypt Get Order with ``client_order_id`` set and ``order_id`` unset."""
-        coid = str(client_order_id).strip()
-        if not coid:
-            raise ValueError("client_order_id is required")
+        coid = _proto.require_client_order_id(client_order_id)
         return await self._get_order(client_order_id=coid)
 
     async def cancel_order_by_client_id(
-        self, client_order_id: str, symbol: str = "BTC-USDC-PERP"
+        self, client_order_id: str, symbol: str | None = None
     ) -> OrderAck:
-        """Get Order by client id, then cancel the returned venue order id."""
-        row = await self.get_order_by_client_id(client_order_id)
-        return await self.cancel_order(row.order_id, symbol=symbol)
+        """Get Order by client id, then cancel the returned venue order id.
+
+        The cancel uses the symbol on the returned row. ``symbol`` is kept for
+        compatibility and is ignored. A terminal row raises :class:`OrderError`
+        and sends no cancel.
+        """
+        del symbol
+        coid = _proto.require_client_order_id(client_order_id)
+        row = await self.get_order_by_client_id(coid)
+        _order_recovery.check_cancellable_row(row)
+        return await self._cancel_order_on(row.order_id, int(row.symbol_id))
 
     async def _get_order(
         self, *, order_id: int = 0, client_order_id: str | None = None
@@ -1422,6 +1462,7 @@ class GodarkClient:
                     str(reject["error_code"]) if reject.get("error_code") is not None else None,
                 )
             raise OrderError(f"Expected mass_quote_ack, got {parsed.get('type')}")
+        raise_whole_request_reject(parsed)
 
         results = [
             MassQuoteLegResult(
@@ -1461,6 +1502,7 @@ class GodarkClient:
                     str(reject["error_code"]) if reject.get("error_code") is not None else None,
                 )
             raise OrderError(f"Expected batch_cancel_ack, got {parsed.get('type')}")
+        raise_whole_request_reject(parsed)
 
         results = [
             BatchCancelLegResult(
@@ -1495,12 +1537,8 @@ class GodarkClient:
                     str(reject["error_code"]) if reject.get("error_code") is not None else None,
                 )
             raise OrderError(f"Expected batch_modify_ack, got {parsed.get('type')}")
+        raise_whole_request_reject(parsed)
 
-        if parsed.get("error_code") is not None:
-            raise make_order_error_from_json(
-                parsed.get("reject_text"),
-                str(parsed["error_code"]),
-            )
         results = [
             BatchModifyLegResult(
                 order_id=str(r["order_id"]),
@@ -1851,6 +1889,7 @@ class GodarkClient:
 
     @staticmethod
     def _is_terminal_place_update(update: OrderUpdate) -> bool:
+        """Book confirmation. ACK and unknown update types or statuses never confirm."""
         return update.update_type in {
             OrderUpdateType.OPEN,
             OrderUpdateType.REJECTED,
@@ -1862,6 +1901,7 @@ class GodarkClient:
             OrderStatus.REJECTED,
             OrderStatus.FILLED,
             OrderStatus.CANCELLED,
+            OrderStatus.TRIGGERED,
         }
 
     def _register_place_outcome_waiter(self) -> dict[str, Any]:

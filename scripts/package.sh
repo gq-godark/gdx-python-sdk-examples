@@ -22,13 +22,52 @@
 # Usage:
 #   bash scripts/package.sh                              # default: godark-python-sdk.zip
 #   bash scripts/package.sh my-release                   # custom dist-name stem -> my-release.zip
+#   bash scripts/package.sh --check                      # run the SDK freshness guard only
+#
+# The vendored sdk/ must match the current SDK commit. Set GDX_PYTHON_SDK_DIR
+# to the gdx-python-sdk checkout (default: ../../gdx-python-sdk from repo root).
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+CHECK_ONLY=0
+if [[ "${1:-}" == "--check" ]]; then
+  CHECK_ONLY=1
+  shift
+fi
 DIST_NAME="${1:-godark-python-sdk}"
 
 cd "$REPO_ROOT"
+
+# ---- SDK freshness guard -------------------------------------------------
+# Refuse to package a stale vendored SDK: sdk/UPSTREAM_REF must equal the SDK
+# HEAD, the SDK sources must be committed, and sdk/godark must be identical.
+SDK_DIR="${GDX_PYTHON_SDK_DIR:-$REPO_ROOT/../../gdx-python-sdk}"
+if [[ ! -d "$SDK_DIR/src/godark" ]]; then
+  echo "error: SDK checkout not found at $SDK_DIR (set GDX_PYTHON_SDK_DIR)" >&2
+  exit 1
+fi
+VENDORED_REF="$(tr -d '[:space:]' < "$REPO_ROOT/sdk/UPSTREAM_REF" 2>/dev/null || true)"
+SDK_HEAD="$(git -C "$SDK_DIR" rev-parse HEAD)"
+if [[ "$VENDORED_REF" != "$SDK_HEAD" ]]; then
+  echo "error: sdk/UPSTREAM_REF ($VENDORED_REF) is not the SDK HEAD ($SDK_HEAD)" >&2
+  echo "       run: bash scripts/refresh_sdk.sh $SDK_DIR" >&2
+  exit 1
+fi
+if [[ -n "$(git -C "$SDK_DIR" status --porcelain -- src/godark shared/symbols.json)" ]]; then
+  echo "error: SDK at $SDK_DIR has uncommitted changes under src/godark or shared/" >&2
+  exit 1
+fi
+if ! diff -r -q -x __pycache__ -x '*.pyc' -x symbols.json \
+  "$REPO_ROOT/sdk/godark" "$SDK_DIR/src/godark" >/dev/null; then
+  echo "error: sdk/godark differs from $SDK_DIR/src/godark at $SDK_HEAD" >&2
+  echo "       run: bash scripts/refresh_sdk.sh $SDK_DIR" >&2
+  exit 1
+fi
+echo "SDK freshness guard: PASSED (vendored $SDK_HEAD)"
+if [[ "$CHECK_ONLY" -eq 1 ]]; then
+  exit 0
+fi
 
 # ---- pre-flight ------------------------------------------------------------
 if [[ ! -f "${REPO_ROOT}/sdk/pyproject.toml" ]]; then

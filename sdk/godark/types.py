@@ -117,8 +117,10 @@ class OrderUpdate:
     account: str
     symbol_id: int
     side: Side
-    status: OrderStatus
-    update_type: OrderUpdateType
+    #: ``None`` when the wire status is unspecified or unknown to this SDK.
+    status: OrderStatus | None
+    #: ``None`` when the wire update type is unspecified or unknown to this SDK.
+    update_type: OrderUpdateType | None
     price: str
     quantity: str
     filled_qty: str
@@ -141,6 +143,8 @@ class OrderUpdate:
     #: Trading fee on fills as an exact decimal string. Negative values are
     #: maker rebates. Omitted when absent on the wire.
     trading_fee: str | None = None
+    #: Venue id of the child spawned when a stop parent becomes TRIGGERED.
+    triggered_order_id: str | None = None
 
     @property
     def user_uuid(self) -> str:
@@ -345,6 +349,8 @@ class OrderRow:
     trading_fee: str | None = None
     terminal_timestamp: int | None = None
     client_order_id: str | None = None
+    #: Venue id of the child spawned when this stop parent became TRIGGERED.
+    triggered_order_id: str | None = None
 
 
 @dataclass(frozen=True)

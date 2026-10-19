@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import sys
 import uuid
 from typing import Any, TypeAlias
@@ -315,15 +316,38 @@ def build_place_order_proto(
         place.stop_loss_price = format_decimal(opts.stop_loss_price, scale.price_decimals)
     if opts.slippage_bps is not None:
         place.slippage_bps = opts.slippage_bps
-    if client_order_id is not None:
-        coid = str(client_order_id).strip()
-        if not coid:
-            raise ValueError("client_order_id must not be blank")
-        if len(coid) > 64 or not all(c.isalnum() or c in "_-" for c in coid):
-            raise ValueError("client_order_id must be 1..=64 characters of [A-Za-z0-9_-]")
+    coid = normalize_client_order_id(client_order_id)
+    if coid is not None:
         place.client_order_id = coid
 
     return place.SerializeToString()
+
+
+_CLIENT_ORDER_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
+
+
+def normalize_client_order_id(value: str | None) -> str | None:
+    """Trim and check a client order id.
+
+    ``None`` means omitted. A present value that is blank after trim, longer
+    than 64 characters, or outside ``[A-Za-z0-9_-]`` raises ``ValueError``.
+    """
+    if value is None:
+        return None
+    coid = str(value).strip()
+    if not coid:
+        raise ValueError("client_order_id must not be blank")
+    if not _CLIENT_ORDER_ID_RE.fullmatch(coid):
+        raise ValueError("client_order_id must be 1..=64 characters of [A-Za-z0-9_-]")
+    return coid
+
+
+def require_client_order_id(value: str | None) -> str:
+    """Like :func:`normalize_client_order_id`, but the id is required."""
+    coid = normalize_client_order_id(value)
+    if coid is None:
+        raise ValueError("client_order_id is required")
+    return coid
 
 
 def build_cancel_order_proto(
@@ -397,7 +421,7 @@ def build_get_order_proto(
 ) -> bytes:
     """Build a bare GetOrderRequest. Exactly one selector is set."""
     has_id = order_id != 0
-    client_id = str(client_order_id).strip() if client_order_id else ""
+    client_id = normalize_client_order_id(client_order_id) or ""
     has_client = bool(client_id)
     if has_id == has_client:
         raise ValueError("get order requires exactly one of order_id or client_order_id")
@@ -729,11 +753,12 @@ def _parse_ack_message(msg: sequencer_pb2.AckMessage) -> dict[str, Any]:
     if outcome and outcome.kind:
         success = outcome.kind == sequencer_pb2.ACK_OUTCOME_KIND_APPLIED
         error_code = None
-        if outcome.HasField("business_error_code"):
+        if outcome.HasField("business_error_code") and outcome.business_error_code:
             error_code = outcome.business_error_code
-        elif outcome.HasField("system_error_code"):
+        elif outcome.HasField("system_error_code") and outcome.system_error_code:
             error_code = outcome.system_error_code
         if error_code is not None:
+            # APPLIED with a business code (e.g. Get Order 2003) is not applied.
             success = False
         order_status = None
         if outcome.HasField("order_status"):
@@ -833,13 +858,23 @@ def parse_mass_quote_ack(data: bytes) -> dict[str, Any]:
                 "fill_count": r.fill_count,
             }
         )
-    return {
+    out: dict[str, Any] = {
         "type": "mass_quote_ack",
         "node_id": a.node_id,
         "sequence": a.sequence,
         "correlation_id": a.correlation_id,
         "results": results,
     }
+    _add_whole_request_reject(out, a)
+    return out
+
+
+def _add_whole_request_reject(out: dict[str, Any], ack: Any) -> None:
+    """Copy a batch-level reject. A non-zero code means no leg was applied."""
+    if ack.HasField("error_code") and ack.error_code:
+        out["error_code"] = ack.error_code
+    if ack.HasField("reject_text"):
+        out["reject_text"] = ack.reject_text
 
 
 def parse_batch_cancel_ack(data: bytes) -> dict[str, Any]:
@@ -859,13 +894,15 @@ def parse_batch_cancel_ack(data: bytes) -> dict[str, Any]:
                 "error_code": r.error_code if r.HasField("error_code") else None,
             }
         )
-    return {
+    out: dict[str, Any] = {
         "type": "batch_cancel_ack",
         "node_id": a.node_id,
         "sequence": a.sequence,
         "correlation_id": a.correlation_id,
         "results": results,
     }
+    _add_whole_request_reject(out, a)
+    return out
 
 
 def parse_batch_modify_ack(data: bytes) -> dict[str, Any]:
@@ -892,10 +929,7 @@ def parse_batch_modify_ack(data: bytes) -> dict[str, Any]:
         "correlation_id": a.correlation_id,
         "results": results,
     }
-    if a.HasField("error_code"):
-        out["error_code"] = a.error_code
-    if a.HasField("reject_text"):
-        out["reject_text"] = a.reject_text
+    _add_whole_request_reject(out, a)
     return out
 
 
@@ -912,7 +946,7 @@ def _parse_count_ack_message(
         "sequence": msg.sequence,
         "count": getattr(msg, count_field),
         "order_ids": order_ids,
-        "error_code": msg.error_code if msg.HasField("error_code") else None,
+        "error_code": (msg.error_code if msg.HasField("error_code") and msg.error_code else None),
         "reject_text": msg.reject_text if msg.HasField("reject_text") else None,
     }
 
@@ -1005,15 +1039,15 @@ def parse_order_update_proto(data: bytes) -> OrderUpdate:
     if msg.HasField("trading_fee"):
         trading_fee = str(msg.trading_fee)
 
-    from .enums import OrderStatus, OrderUpdateType, Side
+    from .enums import Side
 
     return OrderUpdate(
         order_id=str(msg.order_id),
         account=_account_bytes_to_str(msg.account),
         symbol_id=int(msg.symbol_id),
         side=_SIDE_FROM_PROTO.get(msg.side, Side.BUY),
-        status=_ORDER_STATUS_FROM_PROTO.get(msg.order_status, OrderStatus.NEW),
-        update_type=_ORDER_UPDATE_TYPE_FROM_PROTO.get(msg.message_type, OrderUpdateType.OPEN),
+        status=_ORDER_STATUS_FROM_PROTO.get(msg.order_status),
+        update_type=_ORDER_UPDATE_TYPE_FROM_PROTO.get(msg.message_type),
         price=msg.price,
         quantity=msg.quantity,
         filled_qty=msg.filled_qty,
@@ -1030,6 +1064,11 @@ def parse_order_update_proto(data: bytes) -> OrderUpdate:
         realized_pnl=realized_pnl,
         avg_fill_price=avg_fill_price,
         trading_fee=trading_fee,
+        triggered_order_id=(
+            str(msg.triggered_order_id)
+            if msg.HasField("triggered_order_id") and msg.triggered_order_id
+            else None
+        ),
     )
 
 
@@ -1147,6 +1186,11 @@ def parse_order_row_proto(row: sequencer_pb2.OrderRow) -> OrderRow:
             int(row.terminal_timestamp) if row.HasField("terminal_timestamp") else None
         ),
         client_order_id=_optional_text(row, "client_order_id"),
+        triggered_order_id=(
+            str(row.triggered_order_id)
+            if row.HasField("triggered_order_id") and row.triggered_order_id
+            else None
+        ),
     )
 
 

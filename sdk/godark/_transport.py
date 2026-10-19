@@ -34,6 +34,11 @@ def _is_docs_reply(msg: dict[str, Any]) -> bool:
     return isinstance(msg["code"], int)
 
 
+def _is_server_ping(msg: dict[str, Any]) -> bool:
+    """Edge idle heartbeat ``{"id": "edge-hb", "op": "ping"}`` (a request, not a reply)."""
+    return msg.get("op") == "ping" and "code" not in msg and msg.get("type") is None
+
+
 def _normalize_inbound_message(msg: dict[str, Any]) -> dict[str, Any]:
     """Map gdx-edge docs replies to legacy ``type`` / ``event`` frames."""
     if not _is_docs_reply(msg):
@@ -277,6 +282,10 @@ class EdgeTransport:
         self._pending_by_correlation: dict[str, asyncio.Future] = {}
         self._pending_by_wire_id: dict[str, asyncio.Future] = {}
         self._cmd_lock = asyncio.Lock()
+        # Every frame (commands, heartbeats, pong replies) goes through this
+        # lock so writes never interleave on the socket.
+        self._write_lock = asyncio.Lock()
+        self._background_sends: set[asyncio.Task] = set()
         self._use_docs_wire: bool = self._config.use_docs_wire
         self._hpke_setup_future: asyncio.Future | None = None
 
@@ -405,7 +414,8 @@ class EdgeTransport:
         if not self._ws:
             raise RuntimeError("Not connected")
         try:
-            await self._ws.send(json.dumps(obj))
+            async with self._write_lock:
+                await self._ws.send(json.dumps(obj))
         except Exception:
             # Write half gone while read may still be alive — must wake reconnect
             # (gdx-rust-sdk#56). Do not rely on inbound staleness.
@@ -418,7 +428,8 @@ class EdgeTransport:
         if not self._ws:
             raise RuntimeError("Not connected")
         try:
-            await self._ws.send(data)
+            async with self._write_lock:
+                await self._ws.send(data)
         except Exception:
             logger.warning("WebSocket write failed")
             await self._signal_disconnected()
@@ -818,6 +829,10 @@ class EdgeTransport:
         if msg_type == "pong":
             return
 
+        if _is_server_ping(msg):
+            self._reply_pong(msg.get("id"))
+            return
+
         if msg_type == "auth_result":
             if self.on_auth_result:
                 self.on_auth_result(msg)
@@ -870,6 +885,24 @@ class EdgeTransport:
             if self.on_public_message:
                 self.on_public_message(msg)
             return
+
+    def _reply_pong(self, ping_id: Any) -> None:
+        """Answer an edge idle ping on the serialized write path."""
+        if not self._ws:
+            return
+        reply: dict[str, Any] = {"op": "pong"}
+        if ping_id is not None:
+            reply["id"] = ping_id
+        task = asyncio.create_task(self._send_pong(reply))
+        self._background_sends.add(task)
+        task.add_done_callback(self._background_sends.discard)
+
+    async def _send_pong(self, reply: dict[str, Any]) -> None:
+        try:
+            await self.send_json(reply)
+        except Exception:
+            # send_json already woke reconnect on a dead write half.
+            logger.debug("pong send failed", exc_info=True)
 
     async def _heartbeat_loop(self) -> None:
         """Send periodic pings, detect stale connections."""

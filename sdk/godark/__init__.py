@@ -12,6 +12,8 @@ from .enums import (
     Side,
     StpMode,
     TimeInForce,
+    is_live_order_status,
+    is_terminal_order_status,
 )
 from .errors import (
     AuthenticationError,
@@ -87,6 +89,8 @@ __all__ = [
     "OrderType",
     "TimeInForce",
     "OrderStatus",
+    "is_live_order_status",
+    "is_terminal_order_status",
     "OrderUpdateType",
     "PositionUpdateType",
     "CancelReason",

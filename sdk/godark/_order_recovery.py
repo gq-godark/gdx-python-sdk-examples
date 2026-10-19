@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable
 
+from .enums import OrderStatus, is_live_order_status, is_terminal_order_status
 from .errors import OrderError, UnknownOutcome
 from .types import OrderAck, OrderRow
 
@@ -23,6 +25,28 @@ def order_not_found_error() -> OrderError:
         error_code="ORDER_NOT_FOUND",
         user_message="order not found",
     )
+
+
+def check_cancellable_row(row: OrderRow) -> None:
+    """Refuse a cancel-by-client-id when the row cannot be cancelled.
+
+    Terminal rows (FILLED, CANCELLED, REJECTED, TRIGGERED) and rows with an
+    unknown status or no symbol raise :class:`OrderError` before any cancel.
+    """
+    status = str(row.status or "").strip().upper()
+    if is_terminal_order_status(status):
+        raise OrderError(
+            f"order {row.order_id} is {status} and cannot be cancelled",
+            error_code="ORDER_NOT_CANCELLABLE",
+            user_message=f"The order is already {status.lower()}.",
+        )
+    if not is_live_order_status(status):
+        raise OrderError(
+            f"order {row.order_id} has an unrecognized status; cancel by order id instead",
+            error_code="ORDER_STATUS_UNKNOWN",
+        )
+    if not row.symbol_id:
+        raise OrderError(f"order {row.order_id} has no symbol; cancel by order id instead")
 
 
 def place_absent_error() -> OrderError:
@@ -73,15 +97,23 @@ def order_row_from_query(variant: str, parsed: object) -> OrderRow:
 async def resolve_unknown_place(
     query: Callable[[], Awaitable[OrderRow]],
     original: BaseException,
+    *,
+    timeout: float | None = None,
 ) -> OrderAck:
     """Query Get Order after a place with no definitive ack.
 
     A found order is returned and must not be placed again. A confirmed miss
     is ``ORDER_NOT_FOUND`` so the caller may retry. A failed query is
     :class:`UnknownOutcome` and must not be retried blindly.
+
+    ``timeout`` bounds the query on its own clock. The place already used its
+    budget, so the query must not inherit what is left of it.
     """
     try:
-        row = await query()
+        if timeout is None:
+            row = await query()
+        else:
+            row = await asyncio.wait_for(query(), timeout=timeout)
     except OrderError as exc:
         if is_order_not_found(exc):
             raise place_absent_error() from original
@@ -92,12 +124,12 @@ async def resolve_unknown_place(
         raise UnknownOutcome(
             "place outcome is unknown because Get Order failed; do not retry the place"
         ) from exc
-    status = str(row.status).upper()
-    if status in {"", "UNSPECIFIED"}:
+    status = str(row.status or "").strip().upper()
+    if not (is_live_order_status(status) or is_terminal_order_status(status)):
         raise UnknownOutcome(
             "place outcome is unknown because Get Order returned an unrecognized status"
         ) from original
-    if status == "REJECTED":
+    if status == OrderStatus.REJECTED.value:
         code = getattr(row, "reject_reason_code", None)
         raise OrderError(
             "order rejected",

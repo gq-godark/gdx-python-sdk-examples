@@ -14,7 +14,7 @@ import httpx
 from . import _order_recovery, _proto
 from ._hpke import SealedSession, nonce_from_u64, pinned_sequencer_static_pub
 from ._identity import account_to_bytes
-from ._rest_transport import RestTransport
+from ._rest_transport import RestEnvelopeError, RestTransport
 from ._session import CryptoSession
 from ._symbols import (
     InstrumentDecimals,
@@ -23,9 +23,15 @@ from ._symbols import (
     load_offline_symbol_map,
 )
 from .client import Environment, _resolve_hpke_static_public_key_hex, _resolve_passphrase
-from .enums import OrderType, Side, TimeInForce
-from .errors import EncryptionError, OrderError, SessionError, TimeoutError
-from .order_error_code import make_order_error_from_json
+from .enums import (
+    TERMINAL_ORDER_STATUSES,
+    OrderType,
+    Side,
+    TimeInForce,
+    is_terminal_order_status,
+)
+from .errors import EncryptionError, OrderError, SessionError, TimeoutError, UnknownOutcome
+from .order_error_code import make_order_error_from_json, raise_whole_request_reject
 from .types import (
     AccountMarginUpdate,
     BatchCancelAck,
@@ -111,7 +117,12 @@ def _correlation_id_header_hex(correlation_id: bytes) -> str:
     return f"{value:032x}" if value else ""
 
 
-_TERMINAL_ORDER_STATUSES = frozenset({"FILLED", "CANCELLED", "REJECTED"})
+_TERMINAL_ORDER_STATUSES = TERMINAL_ORDER_STATUSES
+
+#: Get Order budget after an unknown place. Separate from the place budget.
+_RECOVERY_QUERY_TIMEOUT_SEC = 30.0
+
+_ORDER_NOT_FOUND_CODE = 2003
 
 
 def _unknown_rest_place_error(exc: BaseException) -> bool:
@@ -574,7 +585,7 @@ class GodarkRestClient:
         otype_str = ot.value if isinstance(ot, OrderType) else ot
         tif_str = time_in_force.value if isinstance(time_in_force, TimeInForce) else time_in_force
         corr_id = _new_correlation_id()
-        coid = str(client_order_id).strip() if client_order_id else ""
+        coid = _proto.normalize_client_order_id(client_order_id) or ""
 
         plaintext = _proto.build_place_order_proto(
             symbol_id=symbol_id,
@@ -602,15 +613,22 @@ class GodarkRestClient:
                 corr_id,
             )
         except BaseException as exc:
-            if coid and _unknown_rest_place_error(exc):
-                return await _order_recovery.resolve_unknown_place(
-                    lambda: self.get_order_by_client_id(coid),
-                    exc,
-                )
-            raise
+            if not _unknown_rest_place_error(exc):
+                raise
+            if not coid:
+                raise UnknownOutcome(
+                    "place outcome unknown; no client_order_id to query; do not retry the place"
+                ) from exc
+            return await _order_recovery.resolve_unknown_place(
+                lambda: self.get_order_by_client_id(coid),
+                exc,
+                timeout=_RECOVERY_QUERY_TIMEOUT_SEC,
+            )
 
     async def cancel_order(self, order_id: str, symbol: str = "BTC-USDC-PERP") -> OrderAck:
-        symbol_id = self._resolve_symbol(symbol)
+        return await self._cancel_order_on(order_id, self._resolve_symbol(symbol))
+
+    async def _cancel_order_on(self, order_id: str, symbol_id: int) -> OrderAck:
         corr_id = _new_correlation_id()
         plaintext = _proto.build_cancel_order_proto(
             order_id=int(order_id),
@@ -628,11 +646,19 @@ class GodarkRestClient:
         )
 
     async def cancel_order_by_client_id(
-        self, client_order_id: str, symbol: str = "BTC-USDC-PERP"
+        self, client_order_id: str, symbol: str | None = None
     ) -> OrderAck:
-        """Get Order by client id, then cancel the returned venue order id."""
-        row = await self.get_order_by_client_id(client_order_id)
-        return await self.cancel_order(row.order_id, symbol=symbol)
+        """Get Order by client id, then cancel the returned venue order id.
+
+        The cancel uses the symbol on the returned row. ``symbol`` is kept for
+        compatibility and is ignored. A terminal row raises :class:`OrderError`
+        and sends no cancel.
+        """
+        del symbol
+        coid = _proto.require_client_order_id(client_order_id)
+        row = await self.get_order_by_client_id(coid)
+        _order_recovery.check_cancellable_row(row)
+        return await self._cancel_order_on(row.order_id, int(row.symbol_id))
 
     async def modify_order(
         self,
@@ -682,13 +708,18 @@ class GodarkRestClient:
             order_id=order_id,
             client_order_id=client_order_id,
         )
-        sealed, raw = await self._send_encrypted_envelope(
-            "get_order",
-            self._query_symbol_id(),
-            plaintext,
-            corr_id,
-            route="post_orders",
-        )
+        try:
+            sealed, raw = await self._send_encrypted_envelope(
+                "get_order",
+                self._query_symbol_id(),
+                plaintext,
+                corr_id,
+                route="post_orders",
+            )
+        except RestEnvelopeError as exc:
+            if exc.code == _ORDER_NOT_FOUND_CODE:
+                raise _order_recovery.order_not_found_error() from exc
+            raise
         if not (raw.get("encrypted") or raw.get("encrypted_body")):
             raise OrderError("expected encrypted Get Order reply")
         variant, parsed = self._decrypt_rest_node_response(raw, sealed)
@@ -707,9 +738,7 @@ class GodarkRestClient:
 
     async def get_order_by_client_id(self, client_order_id: str) -> OrderRow:
         """Decrypt Get Order with ``client_order_id`` set and ``order_id`` unset."""
-        coid = str(client_order_id).strip()
-        if not coid:
-            raise ValueError("client_order_id is required")
+        coid = _proto.require_client_order_id(client_order_id)
         return await self._fetch_order_row(client_order_id=coid)
 
     async def await_terminal_status(
@@ -722,7 +751,7 @@ class GodarkRestClient:
         deadline = asyncio.get_event_loop().time() + timeout_sec
         while asyncio.get_event_loop().time() < deadline:
             row = await self.get_order(order_id)
-            if row.status in _TERMINAL_ORDER_STATUSES:
+            if is_terminal_order_status(row.status):
                 return row
             await asyncio.sleep(poll_interval_sec)
         raise TimeoutError(f"order {order_id} did not reach terminal status within {timeout_sec}s")
@@ -839,6 +868,7 @@ class GodarkRestClient:
                     str(reject["error_code"]) if reject.get("error_code") is not None else None,
                 )
             raise OrderError(f"expected mass_quote_ack, got {parsed.get('type')}")
+        raise_whole_request_reject(parsed)
         results = [
             MassQuoteLegResult(
                 leg_index=r["leg_index"],
@@ -872,6 +902,7 @@ class GodarkRestClient:
                     str(reject["error_code"]) if reject.get("error_code") is not None else None,
                 )
             raise OrderError(f"expected batch_cancel_ack, got {parsed.get('type')}")
+        raise_whole_request_reject(parsed)
         results = [
             BatchCancelLegResult(
                 order_id=str(r["order_id"]),
@@ -900,6 +931,7 @@ class GodarkRestClient:
                     str(reject["error_code"]) if reject.get("error_code") is not None else None,
                 )
             raise OrderError(f"expected batch_modify_ack, got {parsed.get('type')}")
+        raise_whole_request_reject(parsed)
         results = [
             BatchModifyLegResult(
                 order_id=str(r["order_id"]),

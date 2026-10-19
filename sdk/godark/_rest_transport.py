@@ -74,9 +74,7 @@ class RestTransport:
 
     def _require_signer(self) -> tuple[str, str, str]:
         if not (self._api_key_id and self._api_secret and self._passphrase):
-            raise SessionError(
-                "REST request requires api_key_id, api_secret, and passphrase"
-            )
+            raise SessionError("REST request requires api_key_id, api_secret, and passphrase")
         return self._api_key_id, self._api_secret, self._passphrase
 
     async def _signed(
@@ -126,9 +124,7 @@ class RestTransport:
         r.raise_for_status()
         return _unwrap(r.json())
 
-    async def post_encrypted(
-        self, *, path: str, body: Mapping[str, Any]
-    ) -> dict[str, Any]:
+    async def post_encrypted(self, *, path: str, body: Mapping[str, Any]) -> dict[str, Any]:
         r = await self._signed("POST", path, content=_json_body(body))
         return _unwrap(r.json())
 
@@ -141,9 +137,7 @@ class RestTransport:
         order_id: str,
         body: Mapping[str, Any],
     ) -> dict[str, Any]:
-        r = await self._signed(
-            "DELETE", f"/api/v1/orders/{order_id}", content=_json_body(body)
-        )
+        r = await self._signed("DELETE", f"/api/v1/orders/{order_id}", content=_json_body(body))
         return _unwrap(r.json())
 
     async def patch_encrypted_order(
@@ -152,9 +146,7 @@ class RestTransport:
         order_id: str,
         body: Mapping[str, Any],
     ) -> dict[str, Any]:
-        r = await self._signed(
-            "PATCH", f"/api/v1/orders/{order_id}", content=_json_body(body)
-        )
+        r = await self._signed("PATCH", f"/api/v1/orders/{order_id}", content=_json_body(body))
         return _unwrap(r.json())
 
     async def post_encrypted_leverage(self, *, body: Mapping[str, Any]) -> dict[str, Any]:
