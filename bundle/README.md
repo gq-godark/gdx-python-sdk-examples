@@ -39,8 +39,8 @@ Use `python3.12` (or your preferred interpreter) explicitly if multiple Python v
 Copy `.env.example` to `.env` and set:
 
 - `GODARK_API_KEY_ID`
-- `GODARK_API_SECRET`
-- `GODARK_PASSPHRASE`
+- `GODARK_PRIVATE_KEY`
+- `GODARK_PRIVATE_KEY`
 
 Public testnet needs only the three credential keys above for hosted testnet; localnet/devnet also require `GDX_HPKE_STATIC_PUBLIC_KEY`.
 
@@ -66,7 +66,7 @@ pip install wheels/godark-*.whl
 
 Prices, sizes, quote notional, min fill, trigger, take-profit, and stop-loss are strings. `int`, `float`, and `bool` raise `TypeError`.
 
-Key-pair WebSocket login signs `{timestamp}GET/ws/v1` with HMAC-SHA256 and sends `api_key`, passphrase, timestamp, and signature. It does not mint or use a REST access token. Protected REST signs every request the same way: `API-Key`, `API-Passphrase`, `API-Timestamp` (unix milliseconds), and `API-Signature` (base64). The HMAC key is the raw SHA-256 of the API secret. The message is `{timestamp_ms}{METHOD}{path including query}{raw body}`. `GET /api/v1/time`, `/instruments`, and `/rate-limits` stay unsigned. There is no `POST /api/v1/auth/token`. REST also needs `GODARK_ACCOUNT`, the account the key belongs to, because the edge does not return it.
+Key-pair WebSocket login signs `{timestamp}GET/ws/v1` with Ed25519 and sends `api_key`, timestamp, and signature. It does not mint or use a REST access token. Protected REST signs every request the same way: `API-Key`, `API-Timestamp` (unix milliseconds), and `API-Signature` (base64). The message is `{timestamp_ms}{METHOD}{path including query}{raw body}`. `GET /api/v1/time`, `/instruments`, and `/rate-limits` stay unsigned. There is no `POST /api/v1/auth/token`. REST also needs `GODARK_ACCOUNT`, the account the key belongs to, because the edge does not return it.
 
 Subscribe on `/ws/v1` to `orders`, `positions`, `volume`, `open_interest`, and `funding_rate`. Trades and L2 are not on this socket.
 
@@ -82,9 +82,8 @@ from godark import GodarkClient, GodarkRestClient, OrderType, Side, TimeInForce
 
 rest = GodarkRestClient(
     api_key_id=os.environ["GODARK_API_KEY_ID"],
-    api_secret=os.environ["GODARK_API_SECRET"],
-    passphrase=os.environ["GODARK_PASSPHRASE"],
-    account=os.environ["GODARK_ACCOUNT"],
+    private_key=os.environ["GODARK_PRIVATE_KEY"],
+        account=os.environ["GODARK_ACCOUNT"],
     rest_base_url=os.environ.get("GODARK_REST_URL", "https://api.godark-dex.com"),
 )
 # await rest.connect(); positions = await rest.get_positions()
@@ -92,9 +91,8 @@ rest = GodarkRestClient(
 async def trade():
     async with GodarkClient(
         api_key_id=os.environ["GODARK_API_KEY_ID"],
-        api_secret=os.environ["GODARK_API_SECRET"],
-        passphrase=os.environ["GODARK_PASSPHRASE"],
-        base_url=os.environ.get("GODARK_EDGE_URL", "wss://api.godark-dex.com"),
+        private_key=os.environ["GODARK_PRIVATE_KEY"],
+                base_url=os.environ.get("GODARK_EDGE_URL", "wss://api.godark-dex.com"),
     ) as client:
         await client.subscribe(["orders", "positions"])
         ack = await client.place_order(
@@ -129,9 +127,8 @@ from godark import GodarkClient, OrderType, Side, TimeInForce
 async def main():
     async with GodarkClient(
         api_key_id=os.environ["GODARK_API_KEY_ID"],
-        api_secret=os.environ["GODARK_API_SECRET"],
-        passphrase=os.environ["GODARK_PASSPHRASE"],
-        base_url=os.environ.get("GODARK_EDGE_URL", "wss://api.godark-dex.com"),
+        private_key=os.environ["GODARK_PRIVATE_KEY"],
+                base_url=os.environ.get("GODARK_EDGE_URL", "wss://api.godark-dex.com"),
     ) as client:
         ack = await client.place_order(
             "BTC-USDC-PERP",

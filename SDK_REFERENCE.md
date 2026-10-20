@@ -22,9 +22,8 @@ from godark import GodarkClient, OrderType, Side, TimeInForce
 async def main():
     async with GodarkClient(
         api_key_id=os.environ["GODARK_API_KEY_ID"],
-        api_secret=os.environ["GODARK_API_SECRET"],
-        passphrase=os.environ["GODARK_PASSPHRASE"],
-        base_url=os.environ.get("GODARK_EDGE_URL", "wss://api.godark-dex.com"),
+        private_key=os.environ["GODARK_PRIVATE_KEY"],
+                base_url=os.environ.get("GODARK_EDGE_URL", "wss://api.godark-dex.com"),
     ) as client:
         ack = await client.place_order(
             "BTC-USDC-PERP",
@@ -41,7 +40,7 @@ asyncio.run(main())
 
 `base_url=` may omit the `/ws/v1` suffix — the SDK appends it.
 
-Key-pair WebSocket login signs `{timestamp}GET/ws/v1` with HMAC-SHA256 and sends `api_key`, passphrase, timestamp, and signature. It does not mint or use a REST access token. The login
+Key-pair WebSocket login signs `{timestamp}GET/ws/v1` with Ed25519 and sends `api_key`, timestamp, and signature. It does not mint or use a REST access token. The login
 frame is not `key:secret:passphrase`.
 
 `/ws/v1` subscribe channels are `orders`, `positions`, `volume`,
@@ -52,7 +51,7 @@ frame is not `key:secret:passphrase`.
 The MM examples expect:
 
 - `GODARK_API_KEY_ID` (required)
-- `GODARK_API_SECRET` (required)
+- `GODARK_PRIVATE_KEY` (required)
 - `GODARK_EDGE_URL` (optional, defaults to `wss://api.godark-dex.com`)
 - `GODARK_ACCOUNT` (required for REST: the account the API key belongs to; the edge does not return it. Optional WebSocket override when login omits `account`)
 
@@ -403,7 +402,7 @@ REST operations:
 Construct with `rest_base_url=` (not `base_url=`) plus `api_key_id`,
 `api_secret`, `passphrase`, and `account` (or `GODARK_ACCOUNT`). `connect()`
 does not call `POST /api/v1/auth/token`. Later protected calls send
-`API-Key`, `API-Passphrase`, `API-Timestamp`, and `API-Signature`. The HMAC
+`API-Key`, `API-Timestamp`, and `API-Signature`. The HMAC
 key is the raw SHA-256 of the API secret. The signed message is
 `{timestamp_ms}{METHOD}{path including query}{raw body}`. Public
 `GET /api/v1/time`, `/instruments`, and `/rate-limits` are unsigned.

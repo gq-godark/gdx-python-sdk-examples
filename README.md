@@ -46,8 +46,8 @@ cp .env.example .env
 Required keys:
 
 - `GODARK_API_KEY_ID`
-- `GODARK_API_SECRET`
-- `GODARK_PASSPHRASE` — required for API key-pair auth.
+- `GODARK_PRIVATE_KEY`
+- `GODARK_PRIVATE_KEY` — required for API key-pair auth.
 
 Optional:
 
@@ -69,7 +69,7 @@ GODARK_API_KEY=test-key-1
 GDX_HPKE_STATIC_PUBLIC_KEY=1d61f116451fdfda1aa4aaf50b7200c3b362d0445bfa2d7ef1f80b3b8881a533
 ```
 
-REST signs each protected request, so it needs `GODARK_API_KEY_ID`, `GODARK_API_SECRET`, `GODARK_PASSPHRASE`, and `GODARK_ACCOUNT`. The local account is `4uQeVj5tqViQh7yWWGStvkEG1Zmhx6uasJtWCJziofM`. The static `test-key-1` value cannot sign REST.
+REST signs each protected request, so it needs `GODARK_API_KEY_ID`, `GODARK_PRIVATE_KEY`, `GODARK_PRIVATE_KEY`, and `GODARK_ACCOUNT`. The local account is `4uQeVj5tqViQh7yWWGStvkEG1Zmhx6uasJtWCJziofM`. The static `test-key-1` value cannot sign REST.
 
 Fund the default user: `gdx fund 00000000-0000-4000-8000-000000000001`. Copy `VITE_GDX_HPKE_STATIC_PUBKEY` from `gdx-web/.env.localnet` if your pin differs.
 
@@ -114,7 +114,7 @@ bash scripts/package.sh
 
 Prices, sizes, quote notional, min fill, trigger, take-profit, and stop-loss are **strings**. `int`, `float`, and `bool` raise `TypeError`.
 
-Key-pair WebSocket login signs `{timestamp}GET/ws/v1` with HMAC-SHA256 and sends `api_key`, passphrase, timestamp, and signature. It does not mint or use a REST access token. Protected REST signs every request the same way: `API-Key`, `API-Passphrase`, `API-Timestamp` (unix milliseconds), and `API-Signature` (base64). The HMAC key is the raw SHA-256 of the API secret. The message is `{timestamp_ms}{METHOD}{path including query}{raw body}`. `GET /api/v1/time`, `/instruments`, and `/rate-limits` stay unsigned. There is no `POST /api/v1/auth/token`.
+Key-pair WebSocket login signs `{timestamp}GET/ws/v1` with Ed25519 and sends `api_key`, timestamp, and signature. It does not mint or use a REST access token. Protected REST signs every request the same way: `API-Key`, `API-Timestamp` (unix milliseconds), and `API-Signature` (base64). The message is `{timestamp_ms}{METHOD}{path including query}{raw body}`. `GET /api/v1/time`, `/instruments`, and `/rate-limits` stay unsigned. There is no `POST /api/v1/auth/token`.
 
 `/ws/v1` channels are `orders`, `positions`, `volume`, `open_interest`, and `funding_rate`. Trades and L2 are not on this socket.
 
@@ -130,9 +130,8 @@ from godark import GodarkClient, GodarkRestClient, OrderType, Side, TimeInForce
 
 rest = GodarkRestClient(
     api_key_id=os.environ["GODARK_API_KEY_ID"],
-    api_secret=os.environ["GODARK_API_SECRET"],
-    passphrase=os.environ["GODARK_PASSPHRASE"],
-    account=os.environ["GODARK_ACCOUNT"],
+    private_key=os.environ["GODARK_PRIVATE_KEY"],
+        account=os.environ["GODARK_ACCOUNT"],
     rest_base_url=os.environ.get("GODARK_REST_URL", "https://api.godark-dex.com"),
 )
 await rest.connect()  # signs later calls; pass account= or GODARK_ACCOUNT
@@ -140,9 +139,8 @@ positions = await rest.get_positions()
 
 async with GodarkClient(
     api_key_id=os.environ["GODARK_API_KEY_ID"],
-    api_secret=os.environ["GODARK_API_SECRET"],
-    passphrase=os.environ["GODARK_PASSPHRASE"],
-    base_url=os.environ.get("GODARK_EDGE_URL", "wss://api.godark-dex.com"),
+    private_key=os.environ["GODARK_PRIVATE_KEY"],
+        base_url=os.environ.get("GODARK_EDGE_URL", "wss://api.godark-dex.com"),
 ) as client:
     await client.subscribe(["orders", "positions"])
     ack = await client.place_order(
