@@ -11,7 +11,7 @@ import asyncio
 import sys
 from collections import defaultdict, deque
 
-from dotenv import get_first, load_dotenv, print_order_error
+from dotenv import get_first, load_dotenv, print_order_error, private_key_material
 from godark import (
     BalanceUpdate,
     Environment,
@@ -52,7 +52,6 @@ async def main() -> int:
     print(sep)
     print("Sample orders are post-only LIMIT, priced from the live mark")
 
-    legacy_key = get_first("GODARK_API_KEY", "GDX_API_KEY")
     edge = get_first("GODARK_EDGE_URL", "GDX_EDGE_URL")
     print(f"Endpoint: {edge or Environment.TESTNET.edge_base_url}")
 
@@ -78,29 +77,22 @@ async def main() -> int:
     }
     if edge:
         client_kwargs["base_url"] = edge
-    if legacy_key:
-        client_kwargs["api_key"] = legacy_key
-        if account := get_first("GODARK_ACCOUNT", "GDX_ACCOUNT"):
-            client_kwargs["account"] = account
-    else:
-        api_key_id = get_first("GODARK_API_KEY_ID", "GDX_API_KEY_ID")
-        api_secret = get_first("GODARK_PRIVATE_KEY", "GDX_PRIVATE_KEY")
-        if not (api_key_id and api_secret):
-            print(
-                "Missing GODARK_API_KEY_ID / GODARK_PRIVATE_KEY "
-                "or legacy GODARK_API_KEY for localnet.",
-                file=sys.stderr,
-            )
-            return 1
-        client_kwargs.update(
-            api_key_id=api_key_id,
-            private_key=api_secret,
+    if account := get_first("GODARK_ACCOUNT", "GDX_ACCOUNT"):
+        client_kwargs["account"] = account
+    api_key_id = get_first("GODARK_API_KEY_ID", "GDX_API_KEY_ID")
+    private_key = private_key_material()
+    if not (api_key_id and private_key):
+        print(
+            "Missing GODARK_API_KEY_ID and GODARK_PRIVATE_KEY (PEM) or GODARK_PRIVATE_KEY_PATH.",
+            file=sys.stderr,
         )
+        return 1
+    client_kwargs.update(api_key_id=api_key_id, private_key=private_key)
 
     client = GodarkClient(**client_kwargs)
     rest_kwargs = {
         k: client_kwargs[k]
-        for k in ("api_key", "api_key_id", "private_key", "account", "user_uuid")
+        for k in ("api_key_id", "private_key", "account", "user_uuid")
         if k in client_kwargs
     }
     if edge:

@@ -7,7 +7,7 @@ import asyncio
 import sys
 import uuid
 
-from dotenv import get_first, load_dotenv, print_order_error
+from dotenv import get_first, load_dotenv, print_order_error, private_key_material
 from godark import (
     Environment,
     GodarkClient,
@@ -33,7 +33,6 @@ from trade_safety import (
 async def main() -> int:
     load_dotenv()
 
-    legacy_key = get_first("GODARK_API_KEY", "GDX_API_KEY")
     client_kwargs: dict = {"environment": Environment.TESTNET}
     if edge := get_first("GODARK_EDGE_URL", "GDX_EDGE_URL"):
         client_kwargs["base_url"] = edge
@@ -44,26 +43,20 @@ async def main() -> int:
     elif deprecated_user_uuid:
         # Compatibility only. New integrations should configure GODARK_ACCOUNT.
         client_kwargs["user_uuid"] = deprecated_user_uuid
-    if legacy_key:
-        client_kwargs["api_key"] = legacy_key
-    else:
-        api_key_id = get_first("GODARK_API_KEY_ID", "GDX_API_KEY_ID")
-        api_secret = get_first("GODARK_PRIVATE_KEY", "GDX_PRIVATE_KEY")
-        if not (api_key_id and api_secret):
-            print(
-                "Missing credentials: set GODARK_API_KEY_ID/GODARK_PRIVATE_KEY/GODARK_PASSPHRASE "
-                "or legacy GODARK_API_KEY for localnet.",
-                file=sys.stderr,
-            )
-            return 1
-        client_kwargs.update(
-            api_key_id=api_key_id,
-            private_key=api_secret,
+    api_key_id = get_first("GODARK_API_KEY_ID", "GDX_API_KEY_ID")
+    private_key = private_key_material()
+    if not (api_key_id and private_key):
+        print(
+            "Missing credentials: set GODARK_API_KEY_ID and GODARK_PRIVATE_KEY "
+            "(PEM) or GODARK_PRIVATE_KEY_PATH.",
+            file=sys.stderr,
         )
+        return 1
+    client_kwargs.update(api_key_id=api_key_id, private_key=private_key)
 
     rest_kwargs = {
         k: client_kwargs[k]
-        for k in ("api_key", "api_key_id", "private_key", "account", "user_uuid")
+        for k in ("api_key_id", "private_key", "account", "user_uuid")
         if k in client_kwargs
     }
     if edge:
