@@ -74,7 +74,7 @@ if [[ ! -f "${REPO_ROOT}/sdk/pyproject.toml" ]]; then
   echo "error: sdk/pyproject.toml missing — cannot build wheel" >&2
   exit 1
 fi
-for required in bundle/README.md bundle/SDK_REFERENCE.md .env.example examples/quickstart.py examples/full_trader_example.py examples/full_trader_rest.py examples/rest_client_example.py examples/dotenv.py; do
+for required in bundle/README.md bundle/SDK_REFERENCE.md .env.example examples/quickstart.py examples/full_trader_example.py examples/full_trader_rest.py examples/rest_client_example.py examples/dotenv.py examples/trade_safety.py; do
   if [[ ! -f "${REPO_ROOT}/${required}" ]]; then
     echo "error: required source file missing: ${required}" >&2
     exit 1
@@ -101,6 +101,7 @@ cp "${REPO_ROOT}/examples/quickstart.py" \
    "${REPO_ROOT}/examples/full_trader_rest.py" \
    "${REPO_ROOT}/examples/rest_client_example.py" \
    "${REPO_ROOT}/examples/dotenv.py" \
+   "${REPO_ROOT}/examples/trade_safety.py" \
    "$DEST/examples/"
 cp "${REPO_ROOT}/.env.example" "$DEST/"
 cp "${REPO_ROOT}/bundle/README.md" "$DEST/README.md"
@@ -145,6 +146,7 @@ for required in \
   "${DIST_NAME}/examples/full_trader_rest\\.py" \
   "${DIST_NAME}/examples/rest_client_example\\.py" \
   "${DIST_NAME}/examples/dotenv\\.py" \
+  "${DIST_NAME}/examples/trade_safety\\.py" \
   "${DIST_NAME}/README\\.md" \
   "${DIST_NAME}/SDK_REFERENCE\\.md" \
   "${DIST_NAME}/\\.env\\.example"; do
