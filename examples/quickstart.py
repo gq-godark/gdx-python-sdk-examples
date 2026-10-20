@@ -48,24 +48,22 @@ async def main() -> int:
         client_kwargs["api_key"] = legacy_key
     else:
         api_key_id = get_first("GODARK_API_KEY_ID", "GDX_API_KEY_ID")
-        api_secret = get_first("GODARK_API_SECRET", "GDX_API_SECRET")
-        passphrase = get_first("GODARK_PASSPHRASE", "GDX_PASSPHRASE")
-        if not (api_key_id and api_secret and passphrase):
+        api_secret = get_first("GODARK_PRIVATE_KEY", "GDX_PRIVATE_KEY")
+        if not (api_key_id and api_secret):
             print(
-                "Missing credentials: set GODARK_API_KEY_ID/GODARK_API_SECRET/GODARK_PASSPHRASE "
+                "Missing credentials: set GODARK_API_KEY_ID/GODARK_PRIVATE_KEY/GODARK_PASSPHRASE "
                 "or legacy GODARK_API_KEY for localnet.",
                 file=sys.stderr,
             )
             return 1
         client_kwargs.update(
             api_key_id=api_key_id,
-            api_secret=api_secret,
-            passphrase=passphrase,
+            private_key=api_secret,
         )
 
     rest_kwargs = {
         k: client_kwargs[k]
-        for k in ("api_key", "api_key_id", "api_secret", "passphrase", "account", "user_uuid")
+        for k in ("api_key", "api_key_id", "private_key", "account", "user_uuid")
         if k in client_kwargs
     }
     if edge:

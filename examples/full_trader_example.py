@@ -84,25 +84,23 @@ async def main() -> int:
             client_kwargs["account"] = account
     else:
         api_key_id = get_first("GODARK_API_KEY_ID", "GDX_API_KEY_ID")
-        api_secret = get_first("GODARK_API_SECRET", "GDX_API_SECRET")
-        passphrase = get_first("GODARK_PASSPHRASE", "GDX_PASSPHRASE")
-        if not (api_key_id and api_secret and passphrase):
+        api_secret = get_first("GODARK_PRIVATE_KEY", "GDX_PRIVATE_KEY")
+        if not (api_key_id and api_secret):
             print(
-                "Missing GODARK_API_KEY_ID / GODARK_API_SECRET / GODARK_PASSPHRASE "
+                "Missing GODARK_API_KEY_ID / GODARK_PRIVATE_KEY "
                 "or legacy GODARK_API_KEY for localnet.",
                 file=sys.stderr,
             )
             return 1
         client_kwargs.update(
             api_key_id=api_key_id,
-            api_secret=api_secret,
-            passphrase=passphrase,
+            private_key=api_secret,
         )
 
     client = GodarkClient(**client_kwargs)
     rest_kwargs = {
         k: client_kwargs[k]
-        for k in ("api_key", "api_key_id", "api_secret", "passphrase", "account", "user_uuid")
+        for k in ("api_key", "api_key_id", "private_key", "account", "user_uuid")
         if k in client_kwargs
     }
     if edge:

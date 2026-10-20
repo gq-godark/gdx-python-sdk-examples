@@ -35,7 +35,7 @@ async def main() -> int:
         default="https://api.godark-dex.com",
     )
     kid = get_first("GODARK_API_KEY_ID", "GDX_API_KEY_ID")
-    secret = get_first("GODARK_API_SECRET", "GDX_API_SECRET")
+    secret = get_first("GODARK_PRIVATE_KEY", "GDX_PRIVATE_KEY")
     pp = get_first("GODARK_PASSPHRASE", "GDX_PASSPHRASE")
     identity_kwargs: dict = {}
     if account := get_first("GODARK_ACCOUNT", "GDX_ACCOUNT"):
@@ -60,14 +60,13 @@ async def main() -> int:
             return 1
         client = GodarkRestClient(
             api_key_id=kid,
-            api_secret=secret,
-            passphrase=pp,
+            private_key=secret,
             rest_base_url=rest,
             **identity_kwargs,
         )
     else:
         print(
-            "REST requires GODARK_API_KEY_ID, GODARK_API_SECRET, GODARK_PASSPHRASE, "
+            "REST requires GODARK_API_KEY_ID, GODARK_PRIVATE_KEY, GODARK_PASSPHRASE, "
             "and GODARK_ACCOUNT. An opaque GODARK_API_KEY cannot sign requests.",
             file=sys.stderr,
         )
@@ -165,10 +164,10 @@ async def _flatten_if_needed(rest: GodarkRestClient, baseline: dict, mark: str) 
     if rest.account:
         ws_kwargs["account"] = rest.account
     kid = get_first("GODARK_API_KEY_ID", "GDX_API_KEY_ID")
-    secret = get_first("GODARK_API_SECRET", "GDX_API_SECRET")
+    secret = get_first("GODARK_PRIVATE_KEY", "GDX_PRIVATE_KEY")
     pp = get_first("GODARK_PASSPHRASE", "GDX_PASSPHRASE")
     if kid and secret and pp:
-        ws_kwargs.update(api_key_id=kid, api_secret=secret, passphrase=pp)
+        ws_kwargs.update(api_key_id=kid, private_key=secret)
     else:
         api_key = get_first("GODARK_API_KEY", "GDX_API_KEY")
         if not api_key:
