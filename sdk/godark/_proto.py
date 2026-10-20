@@ -38,8 +38,8 @@ from .enums import (  # noqa: E402
 # Offline-safe defaults when callers omit instrument scale (unit tests).
 _DEFAULT_SCALE = InstrumentDecimals(price_decimals=8, quantity_decimals=8)
 from .types import (  # noqa: E402
-    AccountMarginSummary,
-    AccountMarginUpdate,
+    AccountSummary,
+    AccountSummaryUpdate,
     BalanceUpdate,
     FundingRateUpdate,
     LeverageSetting,
@@ -103,7 +103,7 @@ _LEGACY_NODE_RESPONSE_FIELD_NUM: dict[str, int] = {
     "batch_cancel_ack": 6,
     "batch_modify_ack": 7,
     "positions_snapshot": 8,
-    "account_margin_update": 9,
+    "account_summary_update": 9,
     "cancel_all_ack": 10,
     "close_all_ack": 11,
     "reverse_ack": 12,
@@ -195,10 +195,10 @@ def _parse_snapshot_variant(
         msg = sequencer_pb2.PositionsSnapshot()
         msg.ParseFromString(payload)
         return "positions_snapshot", parse_positions_snapshot_proto(msg)
-    if variant in ("account_margin_update", "account_update"):
-        msg = sequencer_pb2.AccountMarginUpdate()
+    if variant in ("account_summary_update", "account_margin_update", "account_update"):
+        msg = sequencer_pb2.AccountSummaryUpdate()
         msg.ParseFromString(payload)
-        return "account_margin_update", parse_account_margin_update_proto(msg)
+        return "account_summary_update", parse_account_summary_update_proto(msg)
     if variant == "get_order":
         msg = sequencer_pb2.GetOrderReply()
         msg.ParseFromString(payload)
@@ -1261,30 +1261,38 @@ def parse_open_orders_snapshot(data: bytes) -> OpenOrdersSnapshot:
     raise ValueError(f"payload is not an open_orders_snapshot (got {variant!r})")
 
 
-def parse_account_margin_update_proto(
-    msg: sequencer_pb2.AccountMarginUpdate,
-) -> AccountMarginUpdate:
+def parse_account_summary_update_proto(
+    msg: sequencer_pb2.AccountSummaryUpdate,
+) -> AccountSummaryUpdate:
     summary = None
     if msg.HasField("summary"):
         a = msg.summary
-        summary = AccountMarginSummary(
-            total_collateral=str(a.total_collateral),
+        summary = AccountSummary(
+            cash_balance=str(a.cash_balance),
+            unrealized_pnl=str(a.unrealized_pnl),
+            equity=str(a.equity),
             position_margin=str(a.position_margin),
-            reserved_order_margin=str(a.reserved_order_margin),
-            free_collateral=str(a.free_collateral),
+            order_margin=str(a.order_margin),
+            initial_margin=str(a.initial_margin),
+            maintenance_margin=str(a.maintenance_margin),
+            available=str(a.available),
+            withdrawable=str(a.withdrawable),
+            pending_withdrawals=str(a.pending_withdrawals),
+            realized_pnl=str(a.realized_pnl),
         )
-    return AccountMarginUpdate(
+    return AccountSummaryUpdate(
         account=_account_bytes_to_str(msg.account),
         server_timestamp=int(msg.server_timestamp),
         summary=summary,
+        as_of_tx=int(msg.as_of_tx),
     )
 
 
 def parse_node_response_snapshot(data: bytes, message_type: str | None = None) -> tuple[str, Any]:
     """Decode REST snapshot plaintext into ``(variant, parsed)``."""
     expected = message_type.replace("-", "_") if message_type else None
-    if expected in ("account_margin", "account_update"):
-        expected = "account_margin_update"
+    if expected in ("account_margin", "account_margin_update", "account_update"):
+        expected = "account_summary_update"
     return _parse_node_response_with_expected(data, expected)
 
 
@@ -1348,9 +1356,62 @@ SequencerPush: TypeAlias = (
     | BalanceUpdate
     | FundingRateUpdate
     | LeverageSettings
-    | AccountMarginUpdate
+    | AccountSummaryUpdate
     | UnknownSequencerPush
 )
+
+
+def _json_str(obj: dict, key: str) -> str:
+    value = obj.get(key)
+    if value is None:
+        return "0"
+    text = str(value).strip()
+    return text or "0"
+
+
+def parse_account_update_json(msg: dict, account: str) -> AccountSummaryUpdate | None:
+    """Map a plaintext WebSocket ``account_update``.
+
+    ``summary`` is an :class:`AccountSummary` or JSON null. Null means the
+    sequencer has not sent totals yet (unknown), not a zero account.
+    """
+    if not isinstance(msg, dict) or msg.get("type") != "account_update":
+        return None
+    raw = msg.get("summary")
+    summary: AccountSummary | None
+    if raw is None:
+        summary = None
+    elif isinstance(raw, dict):
+        summary = AccountSummary(
+            cash_balance=_json_str(raw, "cash_balance"),
+            unrealized_pnl=_json_str(raw, "unrealized_pnl"),
+            equity=_json_str(raw, "equity"),
+            position_margin=_json_str(raw, "position_margin"),
+            order_margin=_json_str(raw, "order_margin"),
+            initial_margin=_json_str(raw, "initial_margin"),
+            maintenance_margin=_json_str(raw, "maintenance_margin"),
+            available=_json_str(raw, "available"),
+            withdrawable=_json_str(raw, "withdrawable"),
+            pending_withdrawals=_json_str(raw, "pending_withdrawals"),
+            realized_pnl=_json_str(raw, "realized_pnl"),
+        )
+    else:
+        summary = None
+    timestamp = msg.get("timestamp") or msg.get("server_timestamp") or 0
+    try:
+        server_timestamp = int(timestamp)
+    except (TypeError, ValueError):
+        server_timestamp = 0
+    try:
+        as_of_tx = int(msg.get("as_of_tx") or 0)
+    except (TypeError, ValueError):
+        as_of_tx = 0
+    return AccountSummaryUpdate(
+        account=account,
+        server_timestamp=server_timestamp,
+        summary=summary,
+        as_of_tx=as_of_tx,
+    )
 
 
 def parse_funding_rate_snapshot_json(msg: dict) -> list[FundingRateUpdate]:
@@ -1408,8 +1469,8 @@ def parse_sequencer_to_edge_message(data: bytes, message_type: str | None = None
         msg = sequencer_pb2.LeverageSettings()
         msg.ParseFromString(data)
         return parse_leverage_settings_proto(msg)
-    if mt in ("account_margin_update", "account_update"):
-        msg = sequencer_pb2.AccountMarginUpdate()
+    if mt in ("account_summary_update", "account_margin_update", "account_update"):
+        msg = sequencer_pb2.AccountSummaryUpdate()
         msg.ParseFromString(data)
-        return parse_account_margin_update_proto(msg)
+        return parse_account_summary_update_proto(msg)
     return UnknownSequencerPush(oneof_field=mt or None)

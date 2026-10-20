@@ -16,6 +16,7 @@ from typing import Any, Literal, TypeVar
 from . import _identity, _order_recovery, _proto
 from ._hpke import pinned_sequencer_static_pub
 from ._session import CryptoSession
+from ._signature import load_private_key, sign_request
 from ._symbols import (
     InstrumentDecimals,
     load_instruments_from_edge,
@@ -44,7 +45,7 @@ from .errors import (
 )
 from .order_error_code import make_order_error_from_json, raise_whole_request_reject
 from .types import (
-    AccountMarginUpdate,
+    AccountSummaryUpdate,
     BalanceUpdate,
     BatchCancelAck,
     BatchCancelLegResult,
@@ -75,14 +76,9 @@ TStream = TypeVar("TStream")
 logger = logging.getLogger("godark")
 
 
-def sign_websocket_login(secret: str, timestamp_ms: int) -> str:
-    """Base64 HMAC-SHA256 of ``{timestamp}GET/ws/v1`` with an empty body.
-
-    The HMAC key is SHA-256 of the UTF-8 API secret, matching the edge.
-    """
-    from ._signature import sign_request
-
-    return sign_request(secret, timestamp_ms, "GET", "/ws/v1", b"")
+def sign_websocket_login(private_key, timestamp_ms: int) -> str:
+    """Base64 Ed25519 signature of ``{timestamp}GET/ws/v1`` with an empty body."""
+    return sign_request(private_key, timestamp_ms, "GET", "/ws/v1", b"")
 
 
 def _unknown_place_transport_error(exc: BaseException) -> bool:
@@ -222,11 +218,16 @@ def _resolve_account(explicit: str | None) -> str | None:
     return None
 
 
-def _resolve_passphrase(explicit: str | None) -> str | None:
-    """Resolve passphrase: constructor arg wins, then env vars."""
+def _resolve_private_key_material(explicit: str | None) -> str | None:
+    """Resolve PKCS#8 PEM text or a path: constructor arg wins, then env."""
     if explicit is not None and str(explicit).strip() != "":
         return str(explicit).strip()
-    for key in ("GODARK_PASSPHRASE", "GDX_PASSPHRASE"):
+    for key in (
+        "GODARK_PRIVATE_KEY",
+        "GDX_PRIVATE_KEY",
+        "GODARK_PRIVATE_KEY_PATH",
+        "GDX_PRIVATE_KEY_PATH",
+    ):
         v = os.environ.get(key, "").strip()
         if v:
             return v
@@ -274,10 +275,9 @@ class GodarkClient:
 
     Parameters:
         api_key: Legacy single opaque API key.
-        api_key_id: Key-pair public ID (use with ``api_secret`` and ``passphrase``).
-        api_secret: Key-pair secret (use with ``api_key_id`` and ``passphrase``).
-        passphrase: User-chosen API key passphrase (required with key pair; also reads
-            ``GODARK_PASSPHRASE`` / ``GDX_PASSPHRASE``).
+        api_key_id: Public API key id (use with ``private_key``).
+        private_key: Ed25519 PKCS#8 PEM string or a path to that file. Also reads
+            ``GODARK_PRIVATE_KEY`` / ``GDX_PRIVATE_KEY`` (and ``*_PATH``).
         environment: Named deployment preset (``Environment.TESTNET`` default).
             Supplies the default edge URL and, for Testnet/Devnet, each
             environment's published sequencer HPKE pin when those are not
@@ -303,7 +303,7 @@ class GodarkClient:
     Usage::
 
         async with GodarkClient(
-            api_key_id="gdk_…", api_secret="…", passphrase="your-passphrase"
+            api_key_id="gdk_…", private_key="-----BEGIN PRIVATE KEY-----\\n…\\n-----END PRIVATE KEY-----"
         ) as client:
             ...
 
@@ -326,8 +326,7 @@ class GodarkClient:
         api_key: str | None = None,
         *,
         api_key_id: str | None = None,
-        api_secret: str | None = None,
-        passphrase: str | None = None,
+        private_key: str | None = None,
         environment: Environment = Environment.TESTNET,
         base_url: str | None = None,
         account: str | None = None,
@@ -339,27 +338,21 @@ class GodarkClient:
         hpke_static_public_key_hex: str | None = None,
         user_uuid: str | None = None,
     ):
-        if api_key_id is not None or api_secret is not None:
-            if api_key_id is None or api_secret is None:
-                raise ValueError("api_key_id and api_secret must be provided together")
+        if api_key_id is not None or private_key is not None:
             if api_key is not None:
-                raise ValueError("use either api_key or (api_key_id, api_secret), not both")
-            resolved_passphrase = _resolve_passphrase(passphrase)
-            if resolved_passphrase is None:
-                raise ValueError("passphrase is required when using api_key_id and api_secret")
+                raise ValueError("use either api_key or (api_key_id, private_key), not both")
+            material = _resolve_private_key_material(private_key)
+            if api_key_id is None or material is None:
+                raise ValueError("api_key_id and private_key must be provided together")
             self._api_key_id = api_key_id
-            self._api_secret = api_secret
-            self._passphrase = resolved_passphrase
+            self._private_key = load_private_key(material)
             self._auth_token: str | None = None
         elif api_key is not None:
-            if passphrase is not None and str(passphrase).strip() != "":
-                raise ValueError("passphrase must not be set when using legacy api_key")
             self._api_key_id = None
-            self._api_secret = None
-            self._passphrase = None
+            self._private_key = None
             self._auth_token = api_key
         else:
-            raise ValueError("provide api_key or both api_key_id and api_secret")
+            raise ValueError("provide api_key or both api_key_id and private_key")
 
         if not isinstance(environment, Environment):
             raise TypeError("environment must be an Environment")
@@ -429,7 +422,7 @@ class GodarkClient:
         self._margin_alert_queue: asyncio.Queue[MarginAlert] = asyncio.Queue(
             maxsize=stream_buffer_size
         )
-        self._account_margin_queue: asyncio.Queue[AccountMarginUpdate] = asyncio.Queue(
+        self._account_summary_queue: asyncio.Queue[AccountSummaryUpdate] = asyncio.Queue(
             maxsize=stream_buffer_size
         )
         self._funding_rate_queue: asyncio.Queue[FundingRateUpdate] = asyncio.Queue(
@@ -456,7 +449,7 @@ class GodarkClient:
         self._system_health_callbacks: list[Callable[[SystemHealthUpdate], None]] = []
         self._balance_callbacks: list[Callable[[BalanceUpdate], None]] = []
         self._margin_alert_callbacks: list[Callable[[MarginAlert], None]] = []
-        self._account_margin_callbacks: list[Callable[[AccountMarginUpdate], None]] = []
+        self._account_summary_callbacks: list[Callable[[AccountSummaryUpdate], None]] = []
         self._funding_rate_callbacks: list[Callable[[FundingRateUpdate], None]] = []
         self._volume_callbacks: list[Callable[[dict[str, Any]], None]] = []
         self._open_interest_callbacks: list[Callable[[dict[str, Any]], None]] = []
@@ -521,13 +514,12 @@ class GodarkClient:
         self._transport.on_disconnect = self._on_transport_disconnect
         self._transport.on_stale = self._on_transport_stale
 
-        if self._api_key_id and self._api_secret and self._passphrase:
+        if self._api_key_id and self._private_key is not None:
             timestamp_ms = int(time.time() * 1000)
             auth_result = await self._transport.authenticate_signed(
                 self._api_key_id,
-                self._passphrase,
                 timestamp_ms,
-                sign_websocket_login(self._api_secret, timestamp_ms),
+                sign_websocket_login(self._private_key, timestamp_ms),
             )
         else:
             auth_token = await self._resolve_ws_login_token()
@@ -1157,14 +1149,14 @@ class GodarkClient:
     def on_margin_alert(self, callback: Callable[[MarginAlert], None]) -> None:
         """Register for margin-tier transitions.
 
-        The current edge does not emit ``margin_alert``. Account margin arrives
-        as ``account_margin_update``; use :meth:`on_account_margin`.
+        The current edge does not emit ``margin_alert``. Account totals arrive
+        as ``account_update`` / ``account_summary_update``; use :meth:`on_account_summary`.
         """
         self._margin_alert_callbacks.append(callback)
 
-    def on_account_margin(self, callback: Callable[[AccountMarginUpdate], None]) -> None:
-        """Register for encrypted ``account_margin_update`` pushes."""
-        self._account_margin_callbacks.append(callback)
+    def on_account_summary(self, callback: Callable[[AccountSummaryUpdate], None]) -> None:
+        """Register for account summary pushes (encrypted or plaintext)."""
+        self._account_summary_callbacks.append(callback)
 
     def on_funding_rate_update(self, callback: Callable[[FundingRateUpdate], None]) -> None:
         """Register for per-symbol funding rate updates.
@@ -1226,14 +1218,14 @@ class GodarkClient:
         async for u in self._queue_iter(self._margin_alert_queue):
             yield u
 
-    async def account_margin_updates(self) -> AsyncIterator[AccountMarginUpdate]:
-        """Iterate encrypted ``account_margin_update`` pushes.
+    async def account_summary_updates(self) -> AsyncIterator[AccountSummaryUpdate]:
+        """Iterate account summary pushes.
 
-        Same buffer as :meth:`on_account_margin`. A consumer must drain this
+        Same buffer as :meth:`on_account_summary`. A consumer must drain this
         iterator or the callback; otherwise the capped queue drops the oldest
         update once it is full.
         """
-        async for u in self._queue_iter(self._account_margin_queue):
+        async for u in self._queue_iter(self._account_summary_queue):
             yield u
 
     async def funding_rate_updates(self) -> AsyncIterator[FundingRateUpdate]:
@@ -1675,8 +1667,18 @@ class GodarkClient:
                 with contextlib.suppress(Exception):
                     cb(msg)
             return
+        summary_update = _proto.parse_account_update_json(msg, self._account or "")
+        if summary_update is not None:
+            self._dispatch_account_summary(summary_update)
+            return
         for update in _proto.parse_funding_rate_snapshot_json(msg):
             self._dispatch_funding_rate_update(update)
+
+    def _dispatch_account_summary(self, update: AccountSummaryUpdate) -> None:
+        self._bounded_put(self._account_summary_queue, update)
+        for cb in self._account_summary_callbacks:
+            with contextlib.suppress(Exception):
+                cb(update)
 
     def _dispatch_funding_rate_update(self, update: FundingRateUpdate) -> None:
         if not update.funding_rate:
@@ -1830,11 +1832,8 @@ class GodarkClient:
                     cb(parsed)
             return
 
-        if isinstance(parsed, AccountMarginUpdate):
-            self._bounded_put(self._account_margin_queue, parsed)
-            for cb in self._account_margin_callbacks:
-                with contextlib.suppress(Exception):
-                    cb(parsed)
+        if isinstance(parsed, AccountSummaryUpdate):
+            self._dispatch_account_summary(parsed)
             return
 
         if isinstance(parsed, FundingRateUpdate):

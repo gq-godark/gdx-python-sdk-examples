@@ -22,7 +22,7 @@ from ._symbols import (
     load_offline_decimals_map,
     load_offline_symbol_map,
 )
-from .client import Environment, _resolve_hpke_static_public_key_hex, _resolve_passphrase
+from .client import Environment, _resolve_hpke_static_public_key_hex, _resolve_private_key_material
 from .enums import (
     TERMINAL_ORDER_STATUSES,
     OrderType,
@@ -33,7 +33,7 @@ from .enums import (
 from .errors import EncryptionError, OrderError, SessionError, TimeoutError, UnknownOutcome
 from .order_error_code import make_order_error_from_json, raise_whole_request_reject
 from .types import (
-    AccountMarginUpdate,
+    AccountSummaryUpdate,
     BatchCancelAck,
     BatchCancelLegResult,
     BatchModifyAck,
@@ -137,7 +137,7 @@ def _unknown_rest_place_error(exc: BaseException) -> bool:
 
 class GodarkRestClient:
     """
-    REST client for HMAC-signed API-key requests, encrypted trading, and reads.
+    REST client for Ed25519-signed API-key requests, encrypted trading, and reads.
 
     Protected requests are signed per call. The edge resolves the account from
     the API key and does not return it, so ``connect()`` keeps the account
@@ -152,8 +152,7 @@ class GodarkRestClient:
         api_key: str | None = None,
         *,
         api_key_id: str | None = None,
-        api_secret: str | None = None,
-        passphrase: str | None = None,
+        private_key: str | None = None,
         rest_base_url: str | None = None,
         account: str | None = None,
         hpke_static_public_key_hex: str | None = None,
@@ -161,25 +160,21 @@ class GodarkRestClient:
         symbol_map: dict[str, int] | None = None,
         user_uuid: str | None = None,
     ):
-        if api_key_id is not None or api_secret is not None:
-            if api_key_id is None or api_secret is None:
-                raise ValueError("api_key_id and api_secret must be provided together")
+        if api_key_id is not None or private_key is not None:
             if api_key is not None:
-                raise ValueError("use either api_key or (api_key_id, api_secret), not both")
-            resolved_passphrase = _resolve_passphrase(passphrase)
-            if resolved_passphrase is None:
-                raise ValueError("passphrase is required when using api_key_id and api_secret")
+                raise ValueError("use either api_key or (api_key_id, private_key), not both")
+            material = _resolve_private_key_material(private_key)
+            if api_key_id is None or material is None:
+                raise ValueError("api_key_id and private_key must be provided together")
+            from ._signature import load_private_key
+
             self._api_key_id = api_key_id
-            self._api_secret = api_secret
-            self._passphrase = resolved_passphrase
+            self._private_key = load_private_key(material)
         elif api_key is not None:
-            if passphrase is not None and str(passphrase).strip() != "":
-                raise ValueError("passphrase must not be set when using legacy api_key")
             self._api_key_id = None
-            self._api_secret = None
-            self._passphrase = None
+            self._private_key = None
         else:
-            raise ValueError("provide api_key or both api_key_id and api_secret")
+            raise ValueError("provide api_key or both api_key_id and private_key")
 
         self._rest_base = _resolve_rest_base_url(rest_base_url)
         self._user_symbol_map = symbol_map is not None
@@ -190,8 +185,7 @@ class GodarkRestClient:
         self._http = RestTransport(
             self._rest_base,
             api_key_id=self._api_key_id,
-            api_secret=self._api_secret,
-            passphrase=self._passphrase,
+            private_key=self._private_key,
         )
         if account is not None and user_uuid is not None:
             raise ValueError("use account, not both account and deprecated user_uuid")
@@ -249,10 +243,8 @@ class GodarkRestClient:
     async def connect(self) -> None:
         if not self._user_symbol_map:
             self._symbol_map, self._decimals_map = await load_instruments_from_edge(self._rest_base)
-        if not (self._api_key_id and self._api_secret and self._passphrase):
-            raise SessionError(
-                "REST requires api_key_id, api_secret, and passphrase to sign requests"
-            )
+        if not (self._api_key_id and self._private_key is not None):
+            raise SessionError("REST requires api_key_id and private_key to sign requests")
         # The edge does not echo the account. Keep an explicit constructor or
         # env value; do not invent one from a removed token response.
         account = self._configured_account or _env_account()
@@ -531,15 +523,15 @@ class GodarkRestClient:
             raise OrderError(f"expected positions_snapshot, got {variant}")
         return parsed
 
-    async def get_account(self) -> AccountMarginUpdate:
-        """Live account margin via encrypted ``POST /api/v1/account``."""
+    async def get_account(self) -> AccountSummaryUpdate:
+        """Live account summary via encrypted ``POST /api/v1/account``."""
         variant, parsed = await self._snapshot_rpc(
             "get_account",
             _proto.build_get_account_proto,
             "/api/v1/account",
         )
-        if variant not in ("account_margin_update", "account_update"):
-            raise OrderError(f"expected account_margin_update, got {variant}")
+        if variant not in ("account_summary_update", "account_margin_update", "account_update"):
+            raise OrderError(f"expected account_summary_update, got {variant}")
         return parsed
 
     async def get_time(self) -> dict[str, Any]:

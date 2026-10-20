@@ -22,7 +22,12 @@ from .errors import TimeoutError as GdxTimeoutError
 logger = logging.getLogger("godark.transport")
 
 _PUBLIC_SNAPSHOT_TYPES = frozenset(
-    {"funding_rate_snapshot", "volume_snapshot", "open_interest_snapshot"}
+    {
+        "funding_rate_snapshot",
+        "volume_snapshot",
+        "open_interest_snapshot",
+        "account_update",
+    }
 )
 
 
@@ -628,20 +633,18 @@ class EdgeTransport:
                 self._sub_waiter = None
                 self._sub_expected = 0
 
-    async def authenticate_signed(
-        self, api_key: str, passphrase: str, timestamp_ms: int, signature: str
-    ) -> dict:
-        """Signed API-key login: HMAC over ``{timestamp}GET/ws/v1``."""
-        signed = {
-            "api_key": api_key,
-            "passphrase": passphrase,
-            "timestamp": timestamp_ms,
-            "signature": signature,
+    async def authenticate_signed(self, api_key: str, timestamp_ms: int, signature: str) -> dict:
+        """Signed API-key login: Ed25519 over ``{timestamp}GET/ws/v1``."""
+        payload = {
+            "op": "login",
+            "args": {
+                "api_key": api_key,
+                "timestamp": timestamp_ms,
+                "signature": signature,
+            },
         }
         if self._use_docs_wire:
-            payload = {"id": self._new_wire_id(), "op": "login", "args": signed}
-        else:
-            payload = {"type": "auth", "data": signed}
+            payload["id"] = self._new_wire_id()
         return await self._authenticate_payload(payload)
 
     async def authenticate(self, api_key: str) -> dict:
@@ -881,7 +884,12 @@ class EdgeTransport:
             self.resolve_command(msg)
             return
 
-        if msg_type in ("funding_rate_snapshot", "volume_snapshot", "open_interest_snapshot"):
+        if msg_type in (
+            "funding_rate_snapshot",
+            "volume_snapshot",
+            "open_interest_snapshot",
+            "account_update",
+        ):
             if self.on_public_message:
                 self.on_public_message(msg)
             return

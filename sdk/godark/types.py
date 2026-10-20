@@ -233,22 +233,30 @@ class MarginAlert:
 
 
 @dataclass(frozen=True)
-class AccountMarginSummary:
-    """Authoritative account-level margin summary (decimal string amounts)."""
+class AccountSummary:
+    """Account totals from the sequencer risk engine (decimal strings, 8dp)."""
 
-    total_collateral: str
+    cash_balance: str
+    unrealized_pnl: str
+    equity: str
     position_margin: str
-    reserved_order_margin: str
-    free_collateral: str
+    order_margin: str
+    initial_margin: str
+    maintenance_margin: str
+    available: str
+    withdrawable: str
+    pending_withdrawals: str
+    realized_pnl: str
 
 
 @dataclass(frozen=True)
-class AccountMarginUpdate:
-    """Encrypted account-margin snapshot / push."""
+class AccountSummaryUpdate:
+    """Encrypted account-summary snapshot / push."""
 
     account: str
     server_timestamp: int
-    summary: AccountMarginSummary | None = None
+    summary: AccountSummary | None = None
+    as_of_tx: int = 0
 
 
 @dataclass(frozen=True)

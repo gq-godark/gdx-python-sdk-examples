@@ -8,8 +8,9 @@ from collections.abc import Mapping
 from typing import Any
 
 import httpx
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from ._signature import sign_request
+from ._signature import load_private_key, sign_request
 from .errors import SessionError
 
 
@@ -45,7 +46,7 @@ class RestTransport:
 
     Public GETs (``/api/v1/time``, ``/api/v1/instruments``, ``/api/v1/rate-limits``,
     and the public market-data snapshots) are unsigned. Every other request is
-    HMAC-signed with the API key the transport was constructed with. The signed
+    Ed25519-signed with the API key the transport was constructed with. The signed
     path is the path this client actually requests, query string included.
     """
 
@@ -56,13 +57,14 @@ class RestTransport:
         *,
         timeout: float = 30.0,
         api_key_id: str | None = None,
-        api_secret: str | None = None,
-        passphrase: str | None = None,
+        private_key: Ed25519PrivateKey | str | None = None,
     ) -> None:
         self._base = base_url.rstrip("/")
         self._api_key_id = api_key_id
-        self._api_secret = api_secret
-        self._passphrase = passphrase
+        if isinstance(private_key, str):
+            self._private_key: Ed25519PrivateKey | None = load_private_key(private_key)
+        else:
+            self._private_key = private_key
         self._client = httpx.AsyncClient(
             base_url=self._base,
             transport=transport,
@@ -72,10 +74,10 @@ class RestTransport:
     async def aclose(self) -> None:
         await self._client.aclose()
 
-    def _require_signer(self) -> tuple[str, str, str]:
-        if not (self._api_key_id and self._api_secret and self._passphrase):
-            raise SessionError("REST request requires api_key_id, api_secret, and passphrase")
-        return self._api_key_id, self._api_secret, self._passphrase
+    def _require_signer(self) -> tuple[str, Ed25519PrivateKey]:
+        if not (self._api_key_id and self._private_key is not None):
+            raise SessionError("REST request requires api_key_id and private_key")
+        return self._api_key_id, self._private_key
 
     async def _signed(
         self,
@@ -85,7 +87,7 @@ class RestTransport:
         content: bytes = b"",
         params: Mapping[str, Any] | None = None,
     ) -> httpx.Response:
-        key_id, secret, passphrase = self._require_signer()
+        key_id, private_key = self._require_signer()
         method_up = method.upper()
         headers: dict[str, str] = {}
         if content:
@@ -100,10 +102,9 @@ class RestTransport:
         signed_path = request.url.raw_path.decode("ascii")
         timestamp_ms = int(time.time() * 1000)
         request.headers["API-Key"] = key_id
-        request.headers["API-Passphrase"] = passphrase
         request.headers["API-Timestamp"] = str(timestamp_ms)
         request.headers["API-Signature"] = sign_request(
-            secret, timestamp_ms, method_up, signed_path, content
+            private_key, timestamp_ms, method_up, signed_path, content
         )
         response = await self._client.send(request)
         response.raise_for_status()

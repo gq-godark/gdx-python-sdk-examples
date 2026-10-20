@@ -1,30 +1,48 @@
-"""HMAC-SHA256 request signatures shared by REST and WebSocket login.
+"""Ed25519 request signatures shared by REST and WebSocket login.
 
-The HMAC key is the raw 32-byte SHA-256 digest of the API secret UTF-8.
 The signed message is the decimal Unix timestamp in milliseconds, the HTTP
 method, the full path including any query string, and the raw body bytes.
 An empty body contributes no bytes. The edge accepts a 5 second clock skew.
+The private key is a PKCS#8 PEM string or a path to that file.
 """
 
 from __future__ import annotations
 
 import base64
-import hashlib
-import hmac
+from pathlib import Path
+
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.serialization import load_pem_private_key
 
 # Largest clock difference the edge accepts (``MAX_CLOCK_SKEW_MS``).
 MAX_CLOCK_SKEW_MS = 5_000
 
 
+def load_private_key(material: str) -> Ed25519PrivateKey:
+    """Load an Ed25519 PKCS#8 PEM from a string or a filesystem path."""
+    text = material.strip()
+    if not text:
+        raise ValueError("private_key is empty")
+    if "BEGIN " in text:
+        pem = text.encode("utf-8")
+    else:
+        path = Path(text).expanduser()
+        if not path.is_file():
+            raise ValueError("private_key must be a PKCS#8 PEM string or a path to one")
+        pem = path.read_bytes()
+    key = load_pem_private_key(pem, password=None)
+    if not isinstance(key, Ed25519PrivateKey):
+        raise ValueError("private_key must be an Ed25519 PKCS#8 PEM")
+    return key
+
+
 def sign_request(
-    secret: str,
+    private_key: Ed25519PrivateKey,
     timestamp_ms: int,
     method: str,
     path: str,
     body: bytes = b"",
 ) -> str:
-    """Base64 HMAC-SHA256 of ``{timestamp_ms}{METHOD}{path}{body}``."""
-    mac_key = hashlib.sha256(secret.encode("utf-8")).digest()
+    """Base64 Ed25519 signature of ``{timestamp_ms}{METHOD}{path}{body}``."""
     message = f"{timestamp_ms}{method}{path}".encode() + body
-    digest = hmac.new(mac_key, message, hashlib.sha256).digest()
-    return base64.b64encode(digest).decode("ascii")
+    return base64.b64encode(private_key.sign(message)).decode("ascii")

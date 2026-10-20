@@ -8,6 +8,7 @@ ORDER_ERROR_REASONS: dict[str, str] = {
     "INSUFFICIENT_LIQUIDITY": "order could not immediately match against any resting orders",
     "POSITION_UNDER_LIQUIDATION": "position is being liquidated",
     "PRICE_DEVIATION_TOO_LARGE": "order price too far from oracle",
+    "PRICE_BEYOND_BANKRUPTCY": "order price is beyond the bankruptcy price",
     "LEVERAGE_EXCEEDS_MAX": "leverage exceeds max for this market",
     "INSTRUMENT_HALTED": "this market is paused",
     "BELOW_MIN_NOTIONAL": "order must have minimum value",

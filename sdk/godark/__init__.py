@@ -45,7 +45,7 @@ from .order_error_code import (
 )
 from .rest_client import GodarkRestClient
 from .types import (
-    AccountMarginUpdate,
+    AccountSummaryUpdate,
     Balance,
     BalanceUpdate,
     BatchCancelAck,
@@ -99,7 +99,7 @@ __all__ = [
     "TpslAck",
     "PositionsSnapshotSource",
     "SettlementBatchStatus",
-    "AccountMarginUpdate",
+    "AccountSummaryUpdate",
     "Balance",
     "LeverageSetting",
     "LeverageSettings",
