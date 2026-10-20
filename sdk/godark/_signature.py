@@ -19,11 +19,17 @@ MAX_CLOCK_SKEW_MS = 5_000
 
 
 def load_private_key(material: str) -> Ed25519PrivateKey:
-    """Load an Ed25519 PKCS#8 PEM from a string or a filesystem path."""
+    """Load an Ed25519 PKCS#8 PEM from a string or a filesystem path.
+
+    A one-line PEM with literal ``\\n`` escapes (common in ``.env`` files) is
+    accepted.
+    """
     text = material.strip()
     if not text:
         raise ValueError("private_key is empty")
     if "BEGIN " in text:
+        if "\n" not in text:
+            text = text.replace("\\n", "\n")
         pem = text.encode("utf-8")
     else:
         path = Path(text).expanduser()

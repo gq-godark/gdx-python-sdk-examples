@@ -13,6 +13,8 @@ from collections.abc import AsyncIterator, Callable
 from enum import Enum
 from typing import Any, Literal, TypeVar
 
+from websockets.exceptions import ConnectionClosed
+
 from . import _identity, _order_recovery, _proto
 from ._hpke import pinned_sequencer_static_pub
 from ._session import CryptoSession
@@ -83,7 +85,7 @@ def sign_websocket_login(private_key, timestamp_ms: int) -> str:
 
 def _unknown_place_transport_error(exc: BaseException) -> bool:
     """Timeout or disconnect before a definitive place ack."""
-    if isinstance(exc, (TimeoutError, ConnectionError)):
+    if isinstance(exc, (TimeoutError, ConnectionError, ConnectionClosed, OSError)):
         return True
     if isinstance(exc, RuntimeError):
         text = str(exc).lower()
@@ -1706,13 +1708,10 @@ class GodarkClient:
     def _ack_matches_inflight(self, message_type: str, msg: dict) -> bool:
         """Whether this ack may complete the in-flight encrypted command.
 
-        Correlation may be echoed as decimal or hex. When those keys differ and
-        only one command is in flight, that waiter's expected ack type is used.
+        Correlation may be echoed as decimal or hex; both normalize to one key.
         """
         key = EdgeTransport._normalize_correlation_key(msg.get("correlation_id"))
         expected = self._expected_ack_by_correlation.get(key) if key else None
-        if expected is None and len(self._expected_ack_by_correlation) == 1:
-            expected = next(iter(self._expected_ack_by_correlation.values()))
         if expected is None:
             expected = self._inflight_response_type
         if expected is None:

@@ -725,18 +725,17 @@ class EdgeTransport:
             fut = self._pending_by_correlation.get(corr)
         if fut is None and wire_id:
             fut = self._pending_by_wire_id.get(wire_id)
-        # Decimal and hex echoes of the same correlation id can miss the map.
-        # One in-flight command may be completed by that only waiter.
-        if fut is None and len(self._pending_by_correlation) == 1 and (corr or wire_id):
-            only_key, only_fut = next(iter(self._pending_by_correlation.items()))
-            if not corr or corr != only_key:
-                fut = only_fut
         if fut is not None:
             self._forget_waiter(fut)
             if not fut.done():
                 fut.set_result(result)
                 return True
+            return False
 
+        # An unmatched keyed reply (e.g. a late ack after a timeout) must not
+        # complete an unrelated waiter.
+        if corr or wire_id:
+            return False
         if self._cmd_future and not self._cmd_future.done():
             self._cmd_future.set_result(result)
             return True

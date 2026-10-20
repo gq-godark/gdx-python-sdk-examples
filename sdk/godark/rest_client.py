@@ -420,9 +420,10 @@ class GodarkRestClient:
         if ack_dict.get("type") != "ack":
             raise OrderError(f"Expected ack, got {ack_dict.get('type')}")
         if not ack_dict.get("success"):
-            raise OrderError(
-                ack_dict.get("reject_text") or "order rejected",
-                error_code=str(ack_dict.get("error_code", "")) or None,
+            raw_code = ack_dict.get("error_code")
+            raise make_order_error_from_json(
+                ack_dict.get("reject_text"),
+                str(raw_code) if raw_code is not None else None,
             )
         order_id = str(ack_dict.get("order_id", ""))
         return OrderAck(

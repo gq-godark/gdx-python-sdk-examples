@@ -1308,6 +1308,7 @@ def parse_positions_snapshot_proto(msg: sequencer_pb2.PositionsSnapshot) -> Posi
         server_timestamp=int(msg.server_timestamp),
         source=_parse_positions_snapshot_source(int(msg.source)),
         correlation_id=corr,
+        as_of_tx=int(msg.as_of_tx),
     )
 
 

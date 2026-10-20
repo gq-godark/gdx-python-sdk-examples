@@ -195,6 +195,8 @@ class PositionsSnapshot:
     source: PositionsSnapshotSource
     #: Echoed SubscribePositions correlation where present (protobuf bytes → uint128 big-endian).
     correlation_id: int | None = None
+    #: Same value as ``AccountSummaryUpdate.as_of_tx`` means the same state.
+    as_of_tx: int = 0
 
 
 @dataclass(frozen=True)
