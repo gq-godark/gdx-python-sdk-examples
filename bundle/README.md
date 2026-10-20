@@ -39,8 +39,9 @@ Use `python3.12` (or your preferred interpreter) explicitly if multiple Python v
 Copy `.env.example` to `.env` and set:
 
 - `GODARK_API_KEY_ID`
-- `GODARK_PRIVATE_KEY`
-- `GODARK_PRIVATE_KEY`
+- `GODARK_PRIVATE_KEY` — Ed25519 PKCS#8 PEM (one line with literal `\n` escapes
+  in `.env`), or `GODARK_PRIVATE_KEY_PATH` pointing at the PEM file
+- `GODARK_ACCOUNT` — the account the key belongs to (REST needs it)
 
 Public testnet needs only the three credential keys above for hosted testnet; localnet/devnet also require `GDX_HPKE_STATIC_PUBLIC_KEY`.
 

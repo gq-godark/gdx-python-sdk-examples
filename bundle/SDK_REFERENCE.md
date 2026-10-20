@@ -30,7 +30,7 @@ async def main():
             Side.SELL,
             OrderType.LIMIT,
             "0.01",
-            price="999999.0",
+            price="84000.0",  # near the current mark, a multiple of the 0.5 BTC tick
             time_in_force=TimeInForce.GTC,
         )
         await client.cancel_order(ack.order_id, "BTC-USDC-PERP")
@@ -40,8 +40,14 @@ asyncio.run(main())
 
 `base_url=` may omit the `/ws/v1` suffix — the SDK appends it.
 
-Key-pair WebSocket login signs `{timestamp}GET/ws/v1` with Ed25519 and sends `api_key`, timestamp, and signature. It does not mint or use a REST access token. The login
-frame is not `key:secret:passphrase`.
+WebSocket login signs `{timestamp}GET/ws/v1` with the Ed25519 private key and
+sends `{"op":"login","args":{"api_key","timestamp","signature"}}`. There is no
+passphrase, API secret, or REST access token.
+
+Prices must be a multiple of the instrument `tick_size` and quantities a
+multiple of `lot_size` (`GET /api/v1/instruments`; localnet ticks are BTC 0.5,
+ETH 0.05, SOL 0.01). Orders below the account's minimum notional (25–100 USDC
+by fee tier) are rejected.
 
 `/ws/v1` subscribe channels are `orders`, `positions`, `volume`,
 `open_interest`, and `funding_rate`. Trades and L2 are not on this socket.
@@ -51,7 +57,8 @@ frame is not `key:secret:passphrase`.
 The MM examples expect:
 
 - `GODARK_API_KEY_ID` (required)
-- `GODARK_PRIVATE_KEY` (required)
+- `GODARK_PRIVATE_KEY` (required): Ed25519 PKCS#8 PEM. A one-line value with
+  literal `\n` escapes works. Or set `GODARK_PRIVATE_KEY_PATH` to the PEM file.
 - `GODARK_EDGE_URL` (optional, defaults to `wss://api.godark-dex.com`)
 - `GODARK_ACCOUNT` (required for REST: the account the API key belongs to; the edge does not return it. Optional WebSocket override when login omits `account`)
 
@@ -77,8 +84,9 @@ helper loads it from the repo root; OS environment variables win over `.env` val
 
 `GodarkClient.__init__` keyword arguments:
 
-- `api_key_id`, `api_secret` — required pair (or single `api_key="<id>:<secret>"` token).
-- `passphrase` — required API-key passphrase.
+- `api_key_id`, `private_key` — required pair. `private_key` is an Ed25519
+  PKCS#8 PEM string or a path to the PEM file. Also read from
+  `GODARK_PRIVATE_KEY` / `GODARK_PRIVATE_KEY_PATH` (and `GDX_*`).
 - `base_url` — host-only WebSocket origin; SDK appends `/ws/v1`. Falls back to `GODARK_EDGE_URL` / `GDX_EDGE_URL` then production.
 - `account` — WebSocket fallback when login omits the account; also `GODARK_ACCOUNT` / `GDX_ACCOUNT`. REST requires this value because the edge does not echo the account.
 - `hpke_static_public_key_hex` — pinned sequencer HPKE static key (64 hex); defaults to `GDX_HPKE_STATIC_PUBLIC_KEY` and aliases.
@@ -108,9 +116,33 @@ coercion before seal.
 as an integer internally — pass `str(ack.order_id)` rather than the dataclass
 field bare if you re-stringify it.
 
-A bot-generated `client_order_id` is sealed inside the encrypted place. The sequencer owns the live mapping. There is no `POST /orders/_register_coid`. Query by that id before retrying an unknown place, then cancel the venue order id.
-Lookup uses the edge mapping from that WebSocket registration. A process-local
-dict is not the registration path.
+A bot-generated `client_order_id` is sealed inside the encrypted place. It is
+1–64 characters of `[A-Za-z0-9_-]`; a blank or invalid id raises `ValueError`
+before anything is sent. The sequencer owns the mapping: a duplicate place of a
+live or finished id (24 h) returns the original order.
+
+| Method | Purpose |
+|--------|---------|
+| `get_order(order_id)` | Encrypted Get Order by venue id → `OrderRow` |
+| `get_order_by_client_id(client_order_id)` | Encrypted Get Order by client id → `OrderRow` |
+| `cancel_order_by_client_id(client_order_id)` | Get Order, then cancel on the row's own symbol. A FILLED, CANCELLED, REJECTED, or TRIGGERED row raises `OrderError` and sends no cancel |
+
+Unknown ids and orders of another account are both `ORDER_NOT_FOUND`.
+
+If a place times out, the socket drops, or REST returns HTTP 408 or
+500/502/503/504 before a definitive ack, and a client id was set, the SDK runs
+Get Order by that id:
+
+- A live or terminal row is the placed order. A `TRIGGERED` stop parent counts
+  as placed; `triggered_order_id` is the child.
+- A `REJECTED` row (order id `"0"`) raises `OrderError` with the catalog name,
+  for example `PRICE_DEVIATION_TOO_LARGE`. The client id may be reused.
+- `ORDER_NOT_FOUND` raises `OrderError(error_code="ORDER_NOT_FOUND")`: safe to
+  retry with the same client id.
+- A failed query raises `UnknownOutcome`: do not place again blindly.
+
+Without a client id, an unknown outcome raises `UnknownOutcome`. Disconnect does
+not cancel resting orders.
 
 `slippage_bps` is accepted only on `MARKET` and `STOP_MARKET`. `PEG` is not
 post-only; do not set `post_only` on a pegged order.
@@ -163,6 +195,7 @@ client.on_settlement_update(on_settle)
 | `on_margin_alert(cb)` | `MarginAlert` |
 | `on_funding_rate_update(cb)` | `FundingRateUpdate` |
 | `on_settlement_update(cb)` | `SettlementUpdate` |
+| `on_account_summary(cb)` | `AccountSummaryUpdate` |
 | `on_reconnect(cb)` | `()` (no payload) |
 | `on_error(cb)` | `BaseException` (non-fatal decrypt / parse / push-routing errors) |
 
@@ -186,7 +219,7 @@ async for u in client.order_updates():
 | `system_health_updates()` | `SystemHealthUpdate` |
 | `balance_updates()` | `BalanceUpdate` |
 | `margin_alerts()` | `MarginAlert` |
-| `account_margin_updates()` | `AccountMarginUpdate` |
+| `account_summary_updates()` | `AccountSummaryUpdate` |
 | `funding_rate_updates()` | `FundingRateUpdate` |
 | `settlement_updates()` | `SettlementUpdate` |
 
@@ -199,7 +232,8 @@ matching `on_*` callback fire for the same item.
 
 | Push | Field highlights | Typical use |
 |------|------------------|-------------|
-| `PositionsSnapshot` | `rows: tuple[PositionRow, …]` (`symbol_id, side, size, entry_price, leverage, mark_price, unrealized_pnl, notional, mark_publish_time_sec`), `source` (`INITIAL` / `PERIODIC` / `EVENT`), `server_timestamp` | Hydrate the open-positions table on connect; refresh every ~5s |
+| `PositionsSnapshot` | `rows: tuple[PositionRow, …]` (`symbol_id, side, size, entry_price, leverage, mark_price, unrealized_pnl, notional, mark_publish_time_sec`), `source` (`INITIAL` / `PERIODIC` / `EVENT`), `server_timestamp`, `as_of_tx` | Hydrate the open-positions table on connect; refresh every ~5s |
+| `AccountSummaryUpdate` | `account`, `server_timestamp`, `summary: AccountSummary \| None`, `as_of_tx` | Show account totals. `summary is None` means the totals are not known yet (not zeros) |
 | `SystemHealthUpdate` | `total_nodes`, `accepting_orders`, `ready`, `degraded`, `exhausted`, `warming`, `draining`, `waiting` | Display node-cluster status; pause submissions if `accepting_orders is False` |
 | `BalanceUpdate` | `balance_raw` (raw lamports-style integer), `timestamp` | Refresh wallet/equity widget after each fill or settlement |
 | `MarginAlert` | `owner`, `symbol_id`, `tier`, `margin_ratio_bps`, `mark_price`, `liquidation_price`, `recovered`, `state_version`, `ts` | Show / clear the margin-tier banner per `(owner, symbol_id)` |
@@ -265,7 +299,27 @@ Decrease / Close / Snapshot transitions.
 `mark_price`, `unrealized_pnl`, `notional`, `mark_publish_time_sec`.
 
 `PositionsSnapshot`: `account`, `rows: tuple[PositionRow, …]`,
-`server_timestamp`, `source` (`PositionsSnapshotSource`), `correlation_id`.
+`server_timestamp`, `source` (`PositionsSnapshotSource`), `correlation_id`,
+`as_of_tx`.
+
+### AccountSummary / AccountSummaryUpdate
+
+`AccountSummary` (decimal strings): `cash_balance`, `unrealized_pnl`, `equity`,
+`position_margin`, `order_margin`, `initial_margin`, `maintenance_margin`,
+`available`, `withdrawable`, `pending_withdrawals`, `realized_pnl`.
+
+`AccountSummaryUpdate`: `account`, `server_timestamp`, `summary`
+(`AccountSummary | None`), `as_of_tx`. `get_account()` returns it, and
+`on_account_summary` / `account_summary_updates()` stream it. Equal `as_of_tx`
+on a summary and a `PositionsSnapshot` means the same state.
+
+### OrderRow
+
+Get Order result: `order_id`, `symbol_id`, `side`, `order_type`, `status`,
+`price`, `quantity`, `filled_qty`, `remaining_qty`, `time_in_force`, `leverage`,
+`timestamp`, `client_order_id`, `reject_reason_code`, `avg_fill_price`,
+`trading_fee`, `realized_pnl`, `triggered_order_id`, and other optional fields.
+`order_id` is `"0"` only on a `REJECTED` row.
 
 ### Other push payloads
 
@@ -288,8 +342,11 @@ name (e.g. `Side.SELL == "SELL"`, `str(OrderType.LIMIT) == "OrderType.LIMIT"`,
 - `Side`: `BUY`, `SELL`
 - `OrderType`: `MARKET`, `LIMIT`, `PEG`, `STOP_MARKET`, `STOP_LIMIT`
 - `TimeInForce`: `GTC`, `IOC`, `FOK`, `GTD`
-- `OrderStatus`: `NEW`, `PARTIALLY_FILLED`, `FILLED`, `CANCELLED`, `REJECTED`
-- `OrderUpdateType`: `OPEN`, `FILLED`, `PARTIALLY_FILLED`, `CANCELLED`, `REJECTED`, `MODIFIED`, `CANCEL_REJECTED`, `MODIFY_REJECTED`
+- `OrderStatus`: `NEW`, `PARTIALLY_FILLED`, `FILLED`, `CANCELLED`, `REJECTED`, `TRIGGERED`
+- `OrderUpdateType`: `OPEN`, `FILLED`, `PARTIALLY_FILLED`, `CANCELLED`, `REJECTED`, `MODIFIED`, `CANCEL_REJECTED`, `MODIFY_REJECTED`, `ACK`
+
+An unknown wire status decodes to `None` on `OrderUpdate` (empty string on
+`OrderRow`) and is neither live nor terminal.
 - `PositionUpdateType`: `SNAPSHOT`, `OPEN`, `INCREASE`, `DECREASE`, `CLOSE`, `FUNDING_APPLIED`
 - `CancelReason`: `USER_REQUESTED`, `IOC_REMAINDER`, `FOK_NOT_FILLED`, `EXPIRED`, `SYSTEM`, `ADL`, `LIQUIDATED_CANCELED`, `MARGIN_CANCELED`, `REDUCE_ONLY`, `STP_EXPIRE_TAKER`, `STP_CANCEL_RESTING`
 - `PositionsSnapshotSource`: `UNSPECIFIED`, `INITIAL`, `PERIODIC`, `EVENT`
@@ -311,7 +368,8 @@ GodarkError
 ├── OrderError            # sequencer rejected the order; carries .error_code
 ├── ConnectionError       # WebSocket transport / not-connected guard
 ├── EncryptionError       # AES-GCM encryption / decryption failed
-└── TimeoutError          # command stalled waiting for ack
+├── TimeoutError          # command stalled waiting for ack
+└── UnknownOutcome        # place result unknown; Get Order failed — do not retry blindly
 ```
 
 `OrderError` carries an optional `.error_code: str | None` with the symbolic
@@ -395,12 +453,13 @@ REST operations:
   `get_open_interest()`, and `get_volume()`
 
 Construct with `rest_base_url=` (not `base_url=`) plus `api_key_id`,
-`api_secret`, `passphrase`, and `account` (or `GODARK_ACCOUNT`). `connect()`
-does not call `POST /api/v1/auth/token`. Later protected calls send
-`API-Key`, `API-Timestamp`, and `API-Signature`. The HMAC
-key is the raw SHA-256 of the API secret. The signed message is
-`{timestamp_ms}{METHOD}{path including query}{raw body}`. Public
-`GET /api/v1/time`, `/instruments`, and `/rate-limits` are unsigned.
+`private_key`, and `account` (or `GODARK_ACCOUNT`). `connect()` makes no
+network auth call. Every protected call sends `API-Key`, `API-Timestamp` (unix
+ms), and `API-Signature`: base64 Ed25519 over
+`{timestamp_ms}{METHOD}{path including query}{raw body}`. The edge allows 5 s
+of clock skew. Public `GET /api/v1/time`, `/instruments`, and `/rate-limits`
+are unsigned. A whole-request reject on `mass_quote`, `batch_cancel`, or
+`batch_modify` raises `OrderError` on REST and WebSocket alike.
 `place_order` is keyword-only after `side`:
 
 ```python

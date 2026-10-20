@@ -33,7 +33,7 @@ Before running the examples, complete this setup flow:
 2. Create an account using email sign-up.
 3. Fund your testnet account using the faucet: `https://faucet.godark-dex.com`
 4. In the frontend, go to **Settings → API Key Management** and click **Create API Key**.
-5. Use the generated key ID and secret for your local `.env`.
+5. Save the key ID and the Ed25519 private key (PKCS#8 PEM) for your local `.env`. The private key is shown once.
 
 ## Configure credentials
 
@@ -46,8 +46,12 @@ cp .env.example .env
 Required keys:
 
 - `GODARK_API_KEY_ID`
-- `GODARK_PRIVATE_KEY`
-- `GODARK_PRIVATE_KEY` — required for API key-pair auth.
+- `GODARK_PRIVATE_KEY` — Ed25519 PKCS#8 PEM. Keep it on one line with literal
+  `\n` escapes in `.env`, or set `GODARK_PRIVATE_KEY_PATH` to the PEM file.
+- `GODARK_ACCOUNT` — the account the key belongs to (REST needs it).
+
+Requests are signed with Ed25519: WebSocket login over `{timestamp}GET/ws/v1`,
+REST over `{timestamp}{METHOD}{path}{body}`. There is no passphrase or API secret.
 
 Optional:
 
@@ -61,15 +65,24 @@ account the API key belongs to. The local stack account is
 
 ## Localnet (`gdx up`)
 
-Against a local stack, WebSocket login can use the static key:
+A local stack uses the same Ed25519 key pair as testnet:
 
 ```bash
 GODARK_EDGE_URL=ws://127.0.0.1:13300
-GODARK_API_KEY=test-key-1
+GODARK_REST_URL=http://127.0.0.1:13300
+GODARK_API_KEY_ID=gdk_...
+GODARK_PRIVATE_KEY_PATH=/path/to/key.pem
+GODARK_ACCOUNT=<account the key belongs to>
 GDX_HPKE_STATIC_PUBLIC_KEY=1d61f116451fdfda1aa4aaf50b7200c3b362d0445bfa2d7ef1f80b3b8881a533
 ```
 
-REST signs each protected request, so it needs `GODARK_API_KEY_ID`, `GODARK_PRIVATE_KEY`, `GODARK_PRIVATE_KEY`, and `GODARK_ACCOUNT`. The local account is `4uQeVj5tqViQh7yWWGStvkEG1Zmhx6uasJtWCJziofM`. The static `test-key-1` value cannot sign REST.
+For a dev account, `POST /internal/dev/api-keys` (header `x-internal-key`) with
+`{"accounts":["<account>"]}` returns `{keys:[{account, key_id, private_key}]}`.
+The account must be a dev user whose `dynamic_user_id` starts with `scale-key-`.
+
+The trading samples need a mark. Set `GODARK_E2E_PRICE` to the current BTC mark
+when the account has no position and open interest is zero. Prices are rounded
+to the BTC `tick_size` from `GET /api/v1/instruments` (0.5 on localnet).
 
 Fund the default user: `gdx fund 00000000-0000-4000-8000-000000000001`. Copy `VITE_GDX_HPKE_STATIC_PUBKEY` from `gdx-web/.env.localnet` if your pin differs.
 
