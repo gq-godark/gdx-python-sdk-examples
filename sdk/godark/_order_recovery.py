@@ -6,7 +6,7 @@ import asyncio
 from collections.abc import Awaitable, Callable
 
 from .enums import OrderStatus, is_live_order_status, is_terminal_order_status
-from .errors import OrderError, UnknownOutcome
+from .errors import OrderError, RetryablePlace, UnknownOutcome
 from .types import OrderAck, OrderRow
 
 _NOT_FOUND_CODES = frozenset({"ORDER_NOT_FOUND", "2003"})
@@ -49,9 +49,9 @@ def check_cancellable_row(row: OrderRow) -> None:
         raise OrderError(f"order {row.order_id} has no symbol; cancel by order id instead")
 
 
-def place_absent_error() -> OrderError:
+def place_absent_error() -> RetryablePlace:
     """Get Order confirmed the place is absent. The caller may retry it."""
-    return OrderError(
+    return RetryablePlace(
         "place was not accepted; retry with the same client_order_id",
         error_code="ORDER_NOT_FOUND",
         user_message=(
@@ -64,8 +64,9 @@ def place_absent_error() -> OrderError:
 def order_row_from_query(variant: str, parsed: object) -> OrderRow:
     """Turn a decrypted Get Order body into a row.
 
-    Only an explicit ``ORDER_NOT_FOUND`` acknowledgement proves absence.
-    Malformed bodies and unexpected variants leave the place outcome unknown.
+    An acknowledgement reject raises the decoded :class:`OrderError`.
+    Only :func:`resolve_unknown_place` wraps a non-absent reject in
+    :class:`UnknownOutcome`. Malformed bodies stay unknown.
     """
     if variant == "ack":
         if isinstance(parsed, dict) and not parsed.get("success", True):
@@ -76,12 +77,7 @@ def order_row_from_query(variant: str, parsed: object) -> OrderRow:
                 parsed.get("reject_text") or parsed.get("message"),
                 str(raw_code) if raw_code is not None else None,
             )
-            if is_order_not_found(error):
-                raise error
-            raise UnknownOutcome(
-                "place outcome is unknown because Get Order returned a rejection "
-                "other than ORDER_NOT_FOUND"
-            ) from error
+            raise error
         raise UnknownOutcome("place outcome is unknown because Get Order returned an invalid ack")
     if variant != "get_order" or not isinstance(parsed, OrderRow):
         raise UnknownOutcome(

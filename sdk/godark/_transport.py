@@ -17,6 +17,7 @@ import websockets
 from websockets.asyncio.client import ClientConnection
 
 from ._wire import DecodedBinary, decode_binary_frame, encrypted_push_to_json
+from .errors import ConnectionError
 from .errors import TimeoutError as GdxTimeoutError
 
 logger = logging.getLogger("godark.transport")
@@ -44,6 +45,26 @@ def _is_server_ping(msg: dict[str, Any]) -> bool:
     return msg.get("op") == "ping" and "code" not in msg and msg.get("type") is None
 
 
+def _login_retry_after_ms(data: Any) -> int | None:
+    """Login rate-limit delay. ``retry_after_ms`` is milliseconds; ``Retry-After``
+    and ``retry_after`` are seconds, matching the HTTP header."""
+    if not isinstance(data, dict):
+        return None
+    raw = data.get("retry_after_ms")
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        return max(0, int(raw))
+    for key in ("Retry-After", "retry_after"):
+        raw = data.get(key)
+        if isinstance(raw, str):
+            raw = raw.strip()
+            if not raw.isdigit():
+                continue
+            raw = int(raw)
+        if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+            return max(0, int(raw * 1000))
+    return None
+
+
 def _normalize_inbound_message(msg: dict[str, Any]) -> dict[str, Any]:
     """Map gdx-edge docs replies to legacy ``type`` / ``event`` frames."""
     if not _is_docs_reply(msg):
@@ -64,6 +85,8 @@ def _normalize_inbound_message(msg: dict[str, Any]) -> dict[str, Any]:
                 "type": "auth_result",
                 "success": False,
                 "error": err_text or "authentication failed",
+                "code": code,
+                "retry_after_ms": _login_retry_after_ms(data),
             }
         if isinstance(data, dict):
             account = data.get("account")
@@ -134,17 +157,25 @@ def _normalize_inbound_message(msg: dict[str, Any]) -> dict[str, Any]:
         "order.place",
         "order.cancel",
         "order.modify",
+        "order.encrypted",
         "order.mass_quote",
         "order.batch_cancel",
         "order.batch_modify",
     ):
         wire_id = msg.get("id")
         if code != 0:
-            return {
+            err: dict[str, Any] = {
                 "type": "error",
                 "message": err_text or "order error",
                 "wire_id": wire_id,
             }
+            if isinstance(data, dict):
+                if data.get("error_code") is not None:
+                    err["error_code"] = data.get("error_code")
+                corr = data.get("correlation_id")
+                if corr:
+                    err["correlation_id"] = corr
+            return err
         if not isinstance(data, dict):
             return {"type": "error", "message": "invalid order response"}
         # Encrypted acks (single-order "ack" or batch "*_ack") come back as a
@@ -752,21 +783,22 @@ class EdgeTransport:
 
     def _reject_pending(self, reason: str) -> None:
         """Reject any pending command/subscription futures."""
+
+        def _fail(fut: asyncio.Future | None) -> None:
+            if fut is not None and not fut.done():
+                fut.set_exception(ConnectionError(reason))
+
         for fut in list(self._pending_by_correlation.values()) + list(
             self._pending_by_wire_id.values()
         ):
-            if not fut.done():
-                fut.set_exception(RuntimeError(reason))
+            _fail(fut)
         self._pending_by_correlation.clear()
         self._pending_by_wire_id.clear()
-        if self._cmd_future and not self._cmd_future.done():
-            self._cmd_future.set_exception(RuntimeError(reason))
+        _fail(self._cmd_future)
         self._cmd_future = None
-        if self._hpke_setup_future and not self._hpke_setup_future.done():
-            self._hpke_setup_future.set_exception(RuntimeError(reason))
+        _fail(self._hpke_setup_future)
         self._hpke_setup_future = None
-        if self._sub_waiter and not self._sub_waiter.done():
-            self._sub_waiter.set_exception(RuntimeError(reason))
+        _fail(self._sub_waiter)
         self._sub_waiter = None
 
     def _dispatch_binary(self, data: bytes) -> None:

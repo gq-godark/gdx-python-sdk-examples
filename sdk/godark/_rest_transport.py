@@ -11,7 +11,24 @@ import httpx
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from ._signature import load_private_key, sign_request
-from .errors import SessionError
+from .errors import RateLimitError, SessionError
+
+
+def _retry_after_ms(response: httpx.Response) -> int | None:
+    """Parse a delta-seconds ``Retry-After`` header into milliseconds."""
+    raw = response.headers.get("Retry-After")
+    if raw is None:
+        return None
+    text = str(raw).strip()
+    if not text:
+        return None
+    try:
+        seconds = float(text)
+    except ValueError:
+        return None
+    if seconds < 0:
+        return None
+    return int(seconds * 1000)
 
 
 class RestEnvelopeError(Exception):
@@ -107,6 +124,11 @@ class RestTransport:
             private_key, timestamp_ms, method_up, signed_path, content
         )
         response = await self._client.send(request)
+        if response.status_code == 429:
+            raise RateLimitError(
+                "rate limited",
+                retry_after_ms=_retry_after_ms(response),
+            )
         response.raise_for_status()
         return response
 

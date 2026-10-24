@@ -7,6 +7,7 @@ import base64
 import contextlib
 import logging
 import os
+import random
 import time
 import uuid
 from collections.abc import AsyncIterator, Callable
@@ -37,11 +38,14 @@ from .enums import (
     TimeInForce,
 )
 from .errors import (
+    AckDecryptError,
     AuthenticationError,
     ConnectionError,
     EncryptionError,
     GodarkError,
     OrderError,
+    RateLimitError,
+    RetryablePlace,
     SessionError,
     TimeoutError,
 )
@@ -84,13 +88,30 @@ def sign_websocket_login(private_key, timestamp_ms: int) -> str:
 
 
 def _unknown_place_transport_error(exc: BaseException) -> bool:
-    """Timeout or disconnect before a definitive place ack."""
-    if isinstance(exc, (TimeoutError, ConnectionError, ConnectionClosed, OSError)):
+    """Timeout, disconnect, or an ack that arrived but did not decrypt.
+
+    An encrypt failure before send is :class:`EncryptionError` and stays final.
+    """
+    if isinstance(exc, AckDecryptError):
         return True
-    if isinstance(exc, RuntimeError):
-        text = str(exc).lower()
-        return "connection lost" in text or "disconnected" in text
-    return False
+    return isinstance(exc, (TimeoutError, ConnectionError, ConnectionClosed, OSError))
+
+
+def _unknown_place_business_error(exc: BaseException) -> bool:
+    """``SYSTEM_UNAVAILABLE`` has no definitive ack. Other business codes are final."""
+    if not isinstance(exc, OrderError) or isinstance(exc, RetryablePlace):
+        return False
+    return (exc.error_code or "").strip().upper() == "SYSTEM_UNAVAILABLE"
+
+
+def _cleartext_ack_rejected(msg: dict) -> bool:
+    """A cleartext ack is a reject when success is false or the code is not zero."""
+    if not msg.get("success"):
+        return True
+    raw_code = msg.get("error_code")
+    if raw_code is None:
+        return False
+    return str(raw_code).strip() not in ("", "0")
 
 
 _REQUEST_TYPE_MAP = {"place": "place", "cancel": "cancel", "modify": "modify"}
@@ -466,7 +487,12 @@ class GodarkClient:
 
         self._reconnect_task: asyncio.Task | None = None
         self._reconnect_attempts = 0
+        self._backoff_base = 1.0
         self._max_backoff = 15.0
+        self._rng = random.Random()
+        self._sleep = asyncio.sleep
+        self._retry_after_s = 0.0
+        self._recovery_get_sent = False
         self._intentional_close = False
 
     @property
@@ -528,6 +554,11 @@ class GodarkClient:
             auth_result = await self._transport.authenticate(auth_token)
         if not auth_result.get("success"):
             await self._transport.disconnect()
+            if auth_result.get("code") in (429, 1429):
+                raise RateLimitError(
+                    auth_result.get("error", "rate limited"),
+                    retry_after_ms=auth_result.get("retry_after_ms"),
+                )
             raise AuthenticationError(auth_result.get("error", "authentication failed"))
 
         account = auth_result.get("account") or self._config_account
@@ -628,10 +659,12 @@ class GodarkClient:
         OPEN, REJECTED, FILLED, PARTIALLY_FILLED, or CANCELLED order update.
 
         ``client_order_id`` is sealed inside ``PlaceOrderInput``. The sequencer
-        owns the live ``(account, client_order_id)`` mapping. A timeout or
-        disconnect before a definitive ack queries Get Order by that client id:
-        an existing order is returned, a confirmed miss is ``ORDER_NOT_FOUND``
-        (safe to retry), and a failed query raises :class:`UnknownOutcome`.
+        owns the live ``(account, client_order_id)`` mapping. A timeout,
+        disconnect, ack decrypt failure, or ``SYSTEM_UNAVAILABLE`` before a
+        definitive ack queries Get Order exactly once by that client id.
+        An existing order is returned. A confirmed miss is
+        :class:`RetryablePlace` (``ORDER_NOT_FOUND``, safe to retry). A failed
+        query raises :class:`UnknownOutcome`. An unknown business code is final.
         Disconnect does not cancel resting orders.
         """
         if confirmation not in ("ack", "book"):
@@ -663,11 +696,12 @@ class GodarkClient:
         )
 
         waiter = self._register_place_outcome_waiter() if confirmation == "book" else None
+        self._recovery_get_sent = False
         try:
             ack = await self._send_encrypted_order("place", symbol_id, plaintext, corr_id)
         except BaseException as exc:
             self._cancel_place_outcome_waiter(waiter)
-            if _unknown_place_transport_error(exc):
+            if _unknown_place_transport_error(exc) or _unknown_place_business_error(exc):
                 if not coid:
                     from .errors import UnknownOutcome
 
@@ -701,6 +735,11 @@ class GodarkClient:
             if not self._auto_reconnect or self._intentional_close:
                 raise ConnectionError("disconnected and auto_reconnect is off")
             await self._wait_until_ready(budget)
+        if self._recovery_get_sent:
+            from .errors import UnknownOutcome
+
+            raise UnknownOutcome("place outcome is unknown because Get Order was already sent")
+        self._recovery_get_sent = True
         return await asyncio.wait_for(self.get_order_by_client_id(coid), timeout=budget)
 
     def _is_ready(self) -> bool:
@@ -1418,7 +1457,7 @@ class GodarkClient:
             raise make_order_error_from_json(msg.get("message"), msg.get("error_code"))
 
         if msg_type == "ack":
-            if not msg.get("success"):
+            if _cleartext_ack_rejected(msg):
                 raw_code = msg.get("error_code")
                 raise make_order_error_from_json(
                     msg.get("reject_text")
@@ -1608,11 +1647,11 @@ class GodarkClient:
 
     def _decrypt_ack_push(self, msg: dict) -> OrderAck:
         if msg.get("_decrypt_error"):
-            raise EncryptionError(f"Failed to decrypt ack: {msg['_decrypt_error']}")
+            raise AckDecryptError(f"Failed to decrypt ack: {msg['_decrypt_error']}")
         try:
             plaintext = self._decrypt_push_body(msg, "ack")
         except Exception as e:
-            raise EncryptionError(f"Failed to decrypt ack: {e}") from e
+            raise AckDecryptError(f"Failed to decrypt ack: {e}") from e
 
         ack_dict = _proto.parse_node_response(plaintext)
         if ack_dict.get("type") != "ack":
@@ -1968,8 +2007,14 @@ class GodarkClient:
     # Internals: reconnect & rekey
     # ------------------------------------------------------------------
 
+    def _backoff_delay(self, attempt: int) -> float:
+        """Full jitter in ``[0, min(cap, base * 2**attempt)]``."""
+        cap = min(self._backoff_base * (2**attempt), self._max_backoff)
+        return self._rng.uniform(0.0, cap)
+
     async def _handle_rekey(self, msg: dict) -> None:
         logger.info("Rekey required, re-negotiating HPKE session")
+        self._transport._reject_pending("rekey invalidated in-flight command")
         try:
             self._session.reset()
             self._pending_encrypted_by_nonce.clear()
@@ -1998,10 +2043,10 @@ class GodarkClient:
 
     async def _reconnect_loop(self) -> None:
         while self._auto_reconnect and not self._intentional_close:
-            delay = min(1.0 * (2**self._reconnect_attempts), self._max_backoff)
+            delay = max(self._backoff_delay(self._reconnect_attempts), self._retry_after_s)
             self._reconnect_attempts += 1
             logger.info("Reconnecting in %.1fs (attempt %d)", delay, self._reconnect_attempts)
-            await asyncio.sleep(delay)
+            await self._sleep(delay)
 
             try:
                 self._transport = EdgeTransport(_ws_url(self._base_url), self._transport_config)
@@ -2016,8 +2061,14 @@ class GodarkClient:
                         cb()
 
                 logger.info("Reconnected successfully")
+                self._retry_after_s = 0.0
                 return
+            except RateLimitError as exc:
+                ms = exc.retry_after_ms
+                self._retry_after_s = 0.0 if ms is None else ms / 1000.0
+                logger.warning("Reconnect login rate limited: %s", exc)
             except Exception as e:
+                self._retry_after_s = 0.0
                 logger.warning("Reconnect failed: %s", e)
 
     # ------------------------------------------------------------------

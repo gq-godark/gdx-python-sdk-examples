@@ -11,6 +11,7 @@ from __future__ import annotations
 import base64
 from pathlib import Path
 
+from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import load_pem_private_key
 
@@ -45,6 +46,7 @@ def load_private_key(material: str) -> Ed25519PrivateKey:
         key = _ed25519_from_pkcs8_v2(pem)
     if not isinstance(key, Ed25519PrivateKey):
         raise ValueError("private_key must be an Ed25519 PKCS#8 PEM")
+    _refuse_mismatched_v2_public_key(pem, key)
     return key
 
 
@@ -58,6 +60,27 @@ def _ed25519_from_pkcs8_v2(pem: bytes) -> Ed25519PrivateKey:
         raise ValueError("private_key must be an Ed25519 PKCS#8 PEM")
     seed = der[at + len(marker) : at + len(marker) + 32]
     return Ed25519PrivateKey.from_private_bytes(seed)
+
+
+def _refuse_mismatched_v2_public_key(pem: bytes, key: Ed25519PrivateKey) -> None:
+    """A PKCS#8 v2 public key must match the seed. v1 has no public key."""
+    body = pem.decode("ascii", errors="ignore")
+    b64 = "".join(line for line in body.splitlines() if line and not line.startswith("-----"))
+    der = base64.b64decode(b64)
+    marker = bytes.fromhex("06032b657004220420")
+    at = der.find(marker)
+    if at < 0:
+        return
+    after = der[at + len(marker) + 32 :]
+    header = bytes.fromhex("812100")
+    if not after.startswith(header) or len(after) < len(header) + 32:
+        return
+    embedded = after[len(header) : len(header) + 32]
+    actual = key.public_key().public_bytes(
+        serialization.Encoding.Raw, serialization.PublicFormat.Raw
+    )
+    if embedded != actual:
+        raise ValueError("PKCS#8 Ed25519 public key does not match the private key")
 
 
 def sign_request(

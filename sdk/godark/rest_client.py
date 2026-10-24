@@ -24,7 +24,6 @@ from ._symbols import (
 )
 from .client import Environment, _resolve_hpke_static_public_key_hex, _resolve_private_key_material
 from .enums import (
-    TERMINAL_ORDER_STATUSES,
     OrderType,
     Side,
     TimeInForce,
@@ -117,12 +116,25 @@ def _correlation_id_header_hex(correlation_id: bytes) -> str:
     return f"{value:032x}" if value else ""
 
 
-_TERMINAL_ORDER_STATUSES = TERMINAL_ORDER_STATUSES
-
 #: Get Order budget after an unknown place. Separate from the place budget.
 _RECOVERY_QUERY_TIMEOUT_SEC = 30.0
 
 _ORDER_NOT_FOUND_CODE = 2003
+
+
+def _raise_if_plain_batch_reject(raw: dict[str, Any]) -> None:
+    """A cleartext batch reject is an order error. An encrypted body is decrypted."""
+    if raw.get("encrypted") or raw.get("encrypted_body") or raw.get("ciphertext"):
+        return
+    code = raw.get("error_code")
+    has_code = code is not None and str(code).strip() not in ("", "0")
+    if raw.get("success") is not False and not has_code:
+        return
+    reason = raw.get("error") if isinstance(raw.get("error"), str) else raw.get("reject_text")
+    raise make_order_error_from_json(
+        reason or "batch request rejected",
+        str(code) if code is not None else None,
+    )
 
 
 def _unknown_rest_place_error(exc: BaseException) -> bool:
@@ -192,6 +204,7 @@ class GodarkRestClient:
         self._configured_account = account or user_uuid or _env_account()
         self._account = self._configured_account
         self._authenticated = False
+        self._recovery_get_sent = False
         env = (
             environment
             if environment is not None
@@ -566,8 +579,9 @@ class GodarkRestClient:
         """Place order. Accept docs alias ``type=`` or ``order_type=``.
 
         ``client_order_id`` is sealed inside ``PlaceOrderInput``. A timeout or
-        disconnect before a definitive ack queries encrypted Get Order by that
-        client id. Disconnect does not cancel resting orders.
+        disconnect before a definitive ack queries encrypted Get Order exactly
+        once by that client id. A confirmed miss is :class:`RetryablePlace`.
+        Disconnect does not cancel resting orders.
         """
         ot = type if type is not None else order_type
         if ot is None:
@@ -598,6 +612,7 @@ class GodarkRestClient:
             client_order_id=coid or None,
         )
 
+        self._recovery_get_sent = False
         try:
             return await self._send_encrypted_order(
                 "place",
@@ -613,10 +628,17 @@ class GodarkRestClient:
                     "place outcome unknown; no client_order_id to query; do not retry the place"
                 ) from exc
             return await _order_recovery.resolve_unknown_place(
-                lambda: self.get_order_by_client_id(coid),
+                lambda: self._recovery_get_once(coid),
                 exc,
                 timeout=_RECOVERY_QUERY_TIMEOUT_SEC,
             )
+
+    async def _recovery_get_once(self, coid: str) -> OrderRow:
+        """Send the one recovery Get. A second call does not send again."""
+        if self._recovery_get_sent:
+            raise UnknownOutcome("place outcome is unknown because Get Order was already sent")
+        self._recovery_get_sent = True
+        return await self.get_order_by_client_id(coid)
 
     async def cancel_order(self, order_id: str, symbol: str = "BTC-USDC-PERP") -> OrderAck:
         return await self._cancel_order_on(order_id, self._resolve_symbol(symbol))
@@ -851,6 +873,7 @@ class GodarkRestClient:
         return self._parse_batch_modify_rest(raw, sealed)
 
     def _parse_mass_quote_rest(self, raw: dict[str, Any], sealed: SealedSession) -> MassQuoteAck:
+        _raise_if_plain_batch_reject(raw)
         plaintext = self._decrypt_rest_plaintext(raw, sealed)
         parsed = _proto.parse_mass_quote_ack(plaintext)
         if parsed.get("type") != "mass_quote_ack":
@@ -885,6 +908,7 @@ class GodarkRestClient:
     def _parse_batch_cancel_rest(
         self, raw: dict[str, Any], sealed: SealedSession
     ) -> BatchCancelAck:
+        _raise_if_plain_batch_reject(raw)
         plaintext = self._decrypt_rest_plaintext(raw, sealed)
         parsed = _proto.parse_batch_cancel_ack(plaintext)
         if parsed.get("type") != "batch_cancel_ack":
@@ -914,6 +938,7 @@ class GodarkRestClient:
     def _parse_batch_modify_rest(
         self, raw: dict[str, Any], sealed: SealedSession
     ) -> BatchModifyAck:
+        _raise_if_plain_batch_reject(raw)
         plaintext = self._decrypt_rest_plaintext(raw, sealed)
         parsed = _proto.parse_batch_modify_ack(plaintext)
         if parsed.get("type") != "batch_modify_ack":
