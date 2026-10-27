@@ -51,7 +51,7 @@ def _login_retry_after_ms(data: Any) -> int | None:
     if not isinstance(data, dict):
         return None
     raw = data.get("retry_after_ms")
-    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+    if isinstance(raw, int | float) and not isinstance(raw, bool):
         return max(0, int(raw))
     for key in ("Retry-After", "retry_after"):
         raw = data.get(key)
@@ -60,7 +60,7 @@ def _login_retry_after_ms(data: Any) -> int | None:
             if not raw.isdigit():
                 continue
             raw = int(raw)
-        if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        if isinstance(raw, int | float) and not isinstance(raw, bool):
             return max(0, int(raw * 1000))
     return None
 

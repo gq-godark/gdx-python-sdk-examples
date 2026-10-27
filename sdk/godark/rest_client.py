@@ -139,7 +139,7 @@ def _raise_if_plain_batch_reject(raw: dict[str, Any]) -> None:
 
 def _unknown_rest_place_error(exc: BaseException) -> bool:
     """HTTP timeout, transport failure, or 5xx before a definitive place ack."""
-    if isinstance(exc, (httpx.TimeoutException, httpx.TransportError)):
+    if isinstance(exc, httpx.TimeoutException | httpx.TransportError):
         return True
     if not isinstance(exc, httpx.HTTPStatusError):
         return False

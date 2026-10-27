@@ -94,7 +94,7 @@ def _unknown_place_transport_error(exc: BaseException) -> bool:
     """
     if isinstance(exc, AckDecryptError):
         return True
-    return isinstance(exc, (TimeoutError, ConnectionError, ConnectionClosed, OSError))
+    return isinstance(exc, TimeoutError | ConnectionError | ConnectionClosed | OSError)
 
 
 def _unknown_place_business_error(exc: BaseException) -> bool:
