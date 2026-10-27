@@ -17,12 +17,18 @@ import websockets
 from websockets.asyncio.client import ClientConnection
 
 from ._wire import DecodedBinary, decode_binary_frame, encrypted_push_to_json
+from .errors import ConnectionError
 from .errors import TimeoutError as GdxTimeoutError
 
 logger = logging.getLogger("godark.transport")
 
 _PUBLIC_SNAPSHOT_TYPES = frozenset(
-    {"funding_rate_snapshot", "volume_snapshot", "open_interest_snapshot"}
+    {
+        "funding_rate_snapshot",
+        "volume_snapshot",
+        "open_interest_snapshot",
+        "account_update",
+    }
 )
 
 
@@ -32,6 +38,31 @@ def _is_docs_reply(msg: dict[str, Any]) -> bool:
     if "op" not in msg or "code" not in msg:
         return False
     return isinstance(msg["code"], int)
+
+
+def _is_server_ping(msg: dict[str, Any]) -> bool:
+    """Edge idle heartbeat ``{"id": "edge-hb", "op": "ping"}`` (a request, not a reply)."""
+    return msg.get("op") == "ping" and "code" not in msg and msg.get("type") is None
+
+
+def _login_retry_after_ms(data: Any) -> int | None:
+    """Login rate-limit delay. ``retry_after_ms`` is milliseconds; ``Retry-After``
+    and ``retry_after`` are seconds, matching the HTTP header."""
+    if not isinstance(data, dict):
+        return None
+    raw = data.get("retry_after_ms")
+    if isinstance(raw, int | float) and not isinstance(raw, bool):
+        return max(0, int(raw))
+    for key in ("Retry-After", "retry_after"):
+        raw = data.get(key)
+        if isinstance(raw, str):
+            raw = raw.strip()
+            if not raw.isdigit():
+                continue
+            raw = int(raw)
+        if isinstance(raw, int | float) and not isinstance(raw, bool):
+            return max(0, int(raw * 1000))
+    return None
 
 
 def _normalize_inbound_message(msg: dict[str, Any]) -> dict[str, Any]:
@@ -54,6 +85,8 @@ def _normalize_inbound_message(msg: dict[str, Any]) -> dict[str, Any]:
                 "type": "auth_result",
                 "success": False,
                 "error": err_text or "authentication failed",
+                "code": code,
+                "retry_after_ms": _login_retry_after_ms(data),
             }
         if isinstance(data, dict):
             account = data.get("account")
@@ -65,7 +98,6 @@ def _normalize_inbound_message(msg: dict[str, Any]) -> dict[str, Any]:
                 "account_id": data.get("account_id"),
                 "session_id": data.get("session_id"),
                 "token_expires_at": data.get("token_expires_at"),
-                "cancel_on_disconnect": data.get("cancel_on_disconnect", False),
             }
         return {"type": "auth_result", "success": False, "error": "invalid auth response"}
 
@@ -125,17 +157,25 @@ def _normalize_inbound_message(msg: dict[str, Any]) -> dict[str, Any]:
         "order.place",
         "order.cancel",
         "order.modify",
+        "order.encrypted",
         "order.mass_quote",
         "order.batch_cancel",
         "order.batch_modify",
     ):
         wire_id = msg.get("id")
         if code != 0:
-            return {
+            err: dict[str, Any] = {
                 "type": "error",
                 "message": err_text or "order error",
                 "wire_id": wire_id,
             }
+            if isinstance(data, dict):
+                if data.get("error_code") is not None:
+                    err["error_code"] = data.get("error_code")
+                corr = data.get("correlation_id")
+                if corr:
+                    err["correlation_id"] = corr
+            return err
         if not isinstance(data, dict):
             return {"type": "error", "message": "invalid order response"}
         # Encrypted acks (single-order "ack" or batch "*_ack") come back as a
@@ -278,6 +318,10 @@ class EdgeTransport:
         self._pending_by_correlation: dict[str, asyncio.Future] = {}
         self._pending_by_wire_id: dict[str, asyncio.Future] = {}
         self._cmd_lock = asyncio.Lock()
+        # Every frame (commands, heartbeats, pong replies) goes through this
+        # lock so writes never interleave on the socket.
+        self._write_lock = asyncio.Lock()
+        self._background_sends: set[asyncio.Task] = set()
         self._use_docs_wire: bool = self._config.use_docs_wire
         self._hpke_setup_future: asyncio.Future | None = None
 
@@ -406,7 +450,8 @@ class EdgeTransport:
         if not self._ws:
             raise RuntimeError("Not connected")
         try:
-            await self._ws.send(json.dumps(obj))
+            async with self._write_lock:
+                await self._ws.send(json.dumps(obj))
         except Exception:
             # Write half gone while read may still be alive — must wake reconnect
             # (gdx-rust-sdk#56). Do not rely on inbound staleness.
@@ -419,7 +464,8 @@ class EdgeTransport:
         if not self._ws:
             raise RuntimeError("Not connected")
         try:
-            await self._ws.send(data)
+            async with self._write_lock:
+                await self._ws.send(data)
         except Exception:
             logger.warning("WebSocket write failed")
             await self._signal_disconnected()
@@ -618,11 +664,35 @@ class EdgeTransport:
                 self._sub_waiter = None
                 self._sub_expected = 0
 
+    async def authenticate_signed(self, api_key: str, timestamp_ms: int, signature: str) -> dict:
+        """Signed API-key login: Ed25519 over ``{timestamp}GET/ws/v1``."""
+        payload = {
+            "op": "login",
+            "args": {
+                "api_key": api_key,
+                "timestamp": timestamp_ms,
+                "signature": signature,
+            },
+        }
+        if self._use_docs_wire:
+            payload["id"] = self._new_wire_id()
+        return await self._authenticate_payload(payload)
+
     async def authenticate(self, api_key: str) -> dict:
         """Send auth message and await auth_result."""
+        if self._use_docs_wire:
+            payload = {
+                "id": self._new_wire_id(),
+                "op": "login",
+                "args": {"token": api_key},
+            }
+        else:
+            payload = {"type": "auth", "data": {"token": api_key}}
+        return await self._authenticate_payload(payload)
+
+    async def _authenticate_payload(self, payload: dict) -> dict:
         loop = asyncio.get_running_loop()
         auth_future: asyncio.Future = loop.create_future()
-
         prev_handler = self.on_auth_result
 
         def _handle_auth(msg: dict):
@@ -630,17 +700,7 @@ class EdgeTransport:
                 auth_future.set_result(msg)
 
         self.on_auth_result = _handle_auth
-
-        if self._use_docs_wire:
-            await self.send_json(
-                {
-                    "id": self._new_wire_id(),
-                    "op": "login",
-                    "args": {"token": api_key},
-                }
-            )
-        else:
-            await self.send_json({"type": "auth", "data": {"token": api_key}})
+        await self.send_json(payload)
         try:
             result = await asyncio.wait_for(auth_future, timeout=self._command_timeout)
         except asyncio.TimeoutError:
@@ -701,7 +761,12 @@ class EdgeTransport:
             if not fut.done():
                 fut.set_result(result)
                 return True
+            return False
 
+        # An unmatched keyed reply (e.g. a late ack after a timeout) must not
+        # complete an unrelated waiter.
+        if corr or wire_id:
+            return False
         if self._cmd_future and not self._cmd_future.done():
             self._cmd_future.set_result(result)
             return True
@@ -718,21 +783,22 @@ class EdgeTransport:
 
     def _reject_pending(self, reason: str) -> None:
         """Reject any pending command/subscription futures."""
+
+        def _fail(fut: asyncio.Future | None) -> None:
+            if fut is not None and not fut.done():
+                fut.set_exception(ConnectionError(reason))
+
         for fut in list(self._pending_by_correlation.values()) + list(
             self._pending_by_wire_id.values()
         ):
-            if not fut.done():
-                fut.set_exception(RuntimeError(reason))
+            _fail(fut)
         self._pending_by_correlation.clear()
         self._pending_by_wire_id.clear()
-        if self._cmd_future and not self._cmd_future.done():
-            self._cmd_future.set_exception(RuntimeError(reason))
+        _fail(self._cmd_future)
         self._cmd_future = None
-        if self._hpke_setup_future and not self._hpke_setup_future.done():
-            self._hpke_setup_future.set_exception(RuntimeError(reason))
+        _fail(self._hpke_setup_future)
         self._hpke_setup_future = None
-        if self._sub_waiter and not self._sub_waiter.done():
-            self._sub_waiter.set_exception(RuntimeError(reason))
+        _fail(self._sub_waiter)
         self._sub_waiter = None
 
     def _dispatch_binary(self, data: bytes) -> None:
@@ -797,6 +863,10 @@ class EdgeTransport:
         if msg_type == "pong":
             return
 
+        if _is_server_ping(msg):
+            self._reply_pong(msg.get("id"))
+            return
+
         if msg_type == "auth_result":
             if self.on_auth_result:
                 self.on_auth_result(msg)
@@ -845,10 +915,33 @@ class EdgeTransport:
             self.resolve_command(msg)
             return
 
-        if msg_type in ("funding_rate_snapshot", "volume_snapshot", "open_interest_snapshot"):
+        if msg_type in (
+            "funding_rate_snapshot",
+            "volume_snapshot",
+            "open_interest_snapshot",
+            "account_update",
+        ):
             if self.on_public_message:
                 self.on_public_message(msg)
             return
+
+    def _reply_pong(self, ping_id: Any) -> None:
+        """Answer an edge idle ping on the serialized write path."""
+        if not self._ws:
+            return
+        reply: dict[str, Any] = {"op": "pong"}
+        if ping_id is not None:
+            reply["id"] = ping_id
+        task = asyncio.create_task(self._send_pong(reply))
+        self._background_sends.add(task)
+        task.add_done_callback(self._background_sends.discard)
+
+    async def _send_pong(self, reply: dict[str, Any]) -> None:
+        try:
+            await self.send_json(reply)
+        except Exception:
+            # send_json already woke reconnect on a dead write half.
+            logger.debug("pong send failed", exc_info=True)
 
     async def _heartbeat_loop(self) -> None:
         """Send periodic pings, detect stale connections."""

@@ -33,7 +33,7 @@ Before running the examples, complete this setup flow:
 2. Create an account using email sign-up.
 3. Fund your testnet account using the faucet: `https://faucet.godark-dex.com`
 4. In the frontend, go to **Settings → API Key Management** and click **Create API Key**.
-5. Use the generated key ID and secret for your local `.env`.
+5. Save the key ID and the Ed25519 private key (PKCS#8 PEM) for your local `.env`. The private key is shown once.
 
 ## Configure credentials
 
@@ -46,26 +46,43 @@ cp .env.example .env
 Required keys:
 
 - `GODARK_API_KEY_ID`
-- `GODARK_API_SECRET`
-- `GODARK_PASSPHRASE` — required for API key-pair auth.
+- `GODARK_PRIVATE_KEY` — Ed25519 PKCS#8 PEM. Keep it on one line with literal
+  `\n` escapes in `.env`, or set `GODARK_PRIVATE_KEY_PATH` to the PEM file.
+- `GODARK_ACCOUNT` — the account the key belongs to (REST needs it).
+
+Requests are signed with Ed25519: WebSocket login over `{timestamp}GET/ws/v1`,
+REST over `{timestamp}{METHOD}{path}{body}`. There is no passphrase or API secret.
 
 Optional:
 
 - `GODARK_EDGE_URL` — override the edge URL (default: public testnet `wss://api.godark-dex.com` via the SDK Testnet environment preset).
 - `GDX_HPKE_STATIC_PUBLIC_KEY` — sequencer HPKE static public key (64 hex). Required for **localnet/devnet** encrypted trading Aliases: `GDX_HPKE_STATIC_PUBKEY`, `GODARK_HPKE_STATIC_PUBLIC_KEY`, `VITE_GDX_HPKE_STATIC_PUBKEY`.
 
-Some local edges require a base58 32-byte account fallback; set
-`GODARK_ACCOUNT` when auth does not return `account`.
+REST does not learn the account from the edge. Set `GODARK_ACCOUNT` to the
+account the API key belongs to. The local stack account is
+`4uQeVj5tqViQh7yWWGStvkEG1Zmhx6uasJtWCJziofM`. WebSocket login still returns
+`account` when the edge includes it; `GODARK_ACCOUNT` overrides that value.
 
 ## Localnet (`gdx up`)
 
-Against a local stack, set in `.env`:
+A local stack uses the same Ed25519 key pair as testnet:
 
 ```bash
 GODARK_EDGE_URL=ws://127.0.0.1:13300
-GODARK_API_KEY=test-key-1
+GODARK_REST_URL=http://127.0.0.1:13300
+GODARK_API_KEY_ID=gdk_...
+GODARK_PRIVATE_KEY_PATH=/path/to/key.pem
+GODARK_ACCOUNT=<account the key belongs to>
 GDX_HPKE_STATIC_PUBLIC_KEY=1d61f116451fdfda1aa4aaf50b7200c3b362d0445bfa2d7ef1f80b3b8881a533
 ```
+
+For a dev account, `POST /internal/dev/api-keys` (header `x-internal-key`) with
+`{"accounts":["<account>"]}` returns `{keys:[{account, key_id, private_key}]}`.
+The account must be a dev user whose `dynamic_user_id` starts with `scale-key-`.
+
+The trading samples need a mark. Set `GODARK_E2E_PRICE` to the current BTC mark
+when the account has no position and open interest is zero. Prices are rounded
+to the BTC `tick_size` from `GET /api/v1/instruments` (0.5 on localnet).
 
 Fund the default user: `gdx fund 00000000-0000-4000-8000-000000000001`. Copy `VITE_GDX_HPKE_STATIC_PUBKEY` from `gdx-web/.env.localnet` if your pin differs.
 
@@ -110,11 +127,11 @@ bash scripts/package.sh
 
 Prices, sizes, quote notional, min fill, trigger, take-profit, and stop-loss are **strings**. `int`, `float`, and `bool` raise `TypeError`.
 
-WebSocket `op: login` uses the REST `client_credentials` **access token**. The socket does not take `key:secret:passphrase`. `GodarkClient.connect()` calls `POST /auth/token` and logs in with `access_token`.
+Key-pair WebSocket login signs `{timestamp}GET/ws/v1` with Ed25519 and sends `api_key`, timestamp, and signature. It does not mint or use a REST access token. Protected REST signs every request the same way: `API-Key`, `API-Timestamp` (unix milliseconds), and `API-Signature` (base64). The message is `{timestamp_ms}{METHOD}{path including query}{raw body}`. `GET /api/v1/time`, `/instruments`, and `/rate-limits` stay unsigned. There is no `POST /api/v1/auth/token`.
 
 `/ws/v1` channels are `orders`, `positions`, `volume`, `open_interest`, and `funding_rate`. Trades and L2 are not on this socket.
 
-`client_order_id` is registered only after a **successful WebSocket** place. A REST place does not register it. Do not treat a process-local map as the lookup.
+A bot-generated `client_order_id` is sealed inside the encrypted place. The sequencer owns the live `(account, client_order_id)` mapping. There is no `POST /orders/_register_coid`. If the place outcome is unknown, query Get Order by that client id before retrying, then cancel the returned venue order id. Disconnect does not cancel resting orders.
 
 `slippage_bps` is only for `MARKET` and `STOP_MARKET`. A `PEG` order is not post-only.
 
@@ -126,18 +143,17 @@ from godark import GodarkClient, GodarkRestClient, OrderType, Side, TimeInForce
 
 rest = GodarkRestClient(
     api_key_id=os.environ["GODARK_API_KEY_ID"],
-    api_secret=os.environ["GODARK_API_SECRET"],
-    passphrase=os.environ["GODARK_PASSPHRASE"],
+    private_key=os.environ["GODARK_PRIVATE_KEY"],
+        account=os.environ["GODARK_ACCOUNT"],
     rest_base_url=os.environ.get("GODARK_REST_URL", "https://api.godark-dex.com"),
 )
-await rest.connect()  # client_credentials → access token
+await rest.connect()  # signs later calls; pass account= or GODARK_ACCOUNT
 positions = await rest.get_positions()
 
 async with GodarkClient(
     api_key_id=os.environ["GODARK_API_KEY_ID"],
-    api_secret=os.environ["GODARK_API_SECRET"],
-    passphrase=os.environ["GODARK_PASSPHRASE"],
-    base_url=os.environ.get("GODARK_EDGE_URL", "wss://api.godark-dex.com"),
+    private_key=os.environ["GODARK_PRIVATE_KEY"],
+        base_url=os.environ.get("GODARK_EDGE_URL", "wss://api.godark-dex.com"),
 ) as client:
     await client.subscribe(["orders", "positions"])
     ack = await client.place_order(
@@ -157,7 +173,7 @@ async with GodarkClient(
 |--------|---------|
 | `examples/quickstart.py` | Minimal connect → `subscribe(["orders"])` → LIMIT sell (string price) → cancel |
 | `examples/full_trader_example.py` | Callbacks, string place / modify / cancel, mass-quote, session summary |
-| `examples/rest_client_example.py` | REST `client_credentials` auth, account reads, positions |
+| `examples/rest_client_example.py` | Signed REST, account reads, positions |
 | `examples/full_trader_rest.py` | REST snapshots and keyword `place_order` / modify / cancel |
 
 The trading samples place post-only **`LIMIT`** orders only. They read a live mark (or exit without placing) and cancel only the order that process just placed.

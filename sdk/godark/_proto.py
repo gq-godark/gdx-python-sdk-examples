@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import sys
 import uuid
 from typing import Any, TypeAlias
@@ -29,6 +30,7 @@ from .enums import (  # noqa: E402
     _SIDE_FROM_PROTO,
     _SIDE_TO_PROTO,
     _STP_MODE_TO_PROTO,
+    _TIME_IN_FORCE_FROM_PROTO,
     _TIME_IN_FORCE_TO_PROTO,
     Side,
 )
@@ -36,14 +38,15 @@ from .enums import (  # noqa: E402
 # Offline-safe defaults when callers omit instrument scale (unit tests).
 _DEFAULT_SCALE = InstrumentDecimals(price_decimals=8, quantity_decimals=8)
 from .types import (  # noqa: E402
-    AccountMarginSummary,
-    AccountMarginUpdate,
+    AccountSummary,
+    AccountSummaryUpdate,
     BalanceUpdate,
     FundingRateUpdate,
     LeverageSetting,
     LeverageSettings,
     OpenOrderRow,
     OpenOrdersSnapshot,
+    OrderRow,
     OrderUpdate,
     PlaceOrderOptions,
     PositionRow,
@@ -100,7 +103,7 @@ _LEGACY_NODE_RESPONSE_FIELD_NUM: dict[str, int] = {
     "batch_cancel_ack": 6,
     "batch_modify_ack": 7,
     "positions_snapshot": 8,
-    "account_margin_update": 9,
+    "account_summary_update": 9,
     "cancel_all_ack": 10,
     "close_all_ack": 11,
     "reverse_ack": 12,
@@ -166,7 +169,13 @@ def _unwrap_legacy_node_response(data: bytes) -> tuple[str, bytes] | None:
 
 
 def _resolve_rest_payload(data: bytes, expected: str | None = None) -> tuple[str, bytes]:
-    """Return ``(variant, payload_bytes)`` for REST HPKE plaintext."""
+    """Return ``(variant, payload_bytes)`` for REST HPKE plaintext.
+
+    A bare ``GetOrderReply`` starts with length-delimited field 2, which is also
+    the legacy ``NodeResponse`` fill slot. Do not unwrap that collision.
+    """
+    if expected == "get_order":
+        return expected, data
     unwrapped = _unwrap_legacy_node_response(data)
     if unwrapped is not None:
         return unwrapped
@@ -186,10 +195,14 @@ def _parse_snapshot_variant(
         msg = sequencer_pb2.PositionsSnapshot()
         msg.ParseFromString(payload)
         return "positions_snapshot", parse_positions_snapshot_proto(msg)
-    if variant in ("account_margin_update", "account_update"):
-        msg = sequencer_pb2.AccountMarginUpdate()
+    if variant in ("account_summary_update", "account_margin_update", "account_update"):
+        msg = sequencer_pb2.AccountSummaryUpdate()
         msg.ParseFromString(payload)
-        return "account_margin_update", parse_account_margin_update_proto(msg)
+        return "account_summary_update", parse_account_summary_update_proto(msg)
+    if variant == "get_order":
+        msg = sequencer_pb2.GetOrderReply()
+        msg.ParseFromString(payload)
+        return "get_order", parse_get_order_reply_proto(msg)
     if variant == "ack":
         return "ack", parse_node_response(full_data if full_data is not None else payload)
     return variant or "unknown", {"type": variant or "unknown"}
@@ -254,6 +267,7 @@ def build_place_order_proto(
     options: PlaceOrderOptions | None = None,
     timestamp: int = 0,
     scale: InstrumentDecimals | None = None,
+    client_order_id: str | None = None,
 ) -> bytes:
     """Build a bare PlaceOrderInput for HPKE sealing; return serialized bytes."""
     del timestamp  # legacy param; PlaceOrderInput no longer carries timestamp
@@ -302,8 +316,38 @@ def build_place_order_proto(
         place.stop_loss_price = format_decimal(opts.stop_loss_price, scale.price_decimals)
     if opts.slippage_bps is not None:
         place.slippage_bps = opts.slippage_bps
+    coid = normalize_client_order_id(client_order_id)
+    if coid is not None:
+        place.client_order_id = coid
 
     return place.SerializeToString()
+
+
+_CLIENT_ORDER_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
+
+
+def normalize_client_order_id(value: str | None) -> str | None:
+    """Trim and check a client order id.
+
+    ``None`` means omitted. A present value that is blank after trim, longer
+    than 64 characters, or outside ``[A-Za-z0-9_-]`` raises ``ValueError``.
+    """
+    if value is None:
+        return None
+    coid = str(value).strip()
+    if not coid:
+        raise ValueError("client_order_id must not be blank")
+    if not _CLIENT_ORDER_ID_RE.fullmatch(coid):
+        raise ValueError("client_order_id must be 1..=64 characters of [A-Za-z0-9_-]")
+    return coid
+
+
+def require_client_order_id(value: str | None) -> str:
+    """Like :func:`normalize_client_order_id`, but the id is required."""
+    coid = normalize_client_order_id(value)
+    if coid is None:
+        raise ValueError("client_order_id is required")
+    return coid
 
 
 def build_cancel_order_proto(
@@ -366,6 +410,30 @@ def build_get_positions_proto(account: bytes, correlation_id_bytes: bytes = b"")
         correlation_id=correlation_id_body_bytes(correlation_id_bytes),
     )
     return inner.SerializeToString()
+
+
+def build_get_order_proto(
+    account: bytes,
+    correlation_id_bytes: bytes = b"",
+    *,
+    order_id: int = 0,
+    client_order_id: str | None = None,
+) -> bytes:
+    """Build a bare GetOrderRequest. Exactly one selector is set."""
+    has_id = order_id != 0
+    client_id = normalize_client_order_id(client_order_id) or ""
+    has_client = bool(client_id)
+    if has_id == has_client:
+        raise ValueError("get order requires exactly one of order_id or client_order_id")
+    req = sequencer_pb2.GetOrderRequest(
+        account=account,
+        correlation_id=correlation_id_body_bytes(correlation_id_bytes),
+    )
+    if has_client:
+        req.client_order_id = client_id
+    else:
+        req.order_id = order_id
+    return req.SerializeToString()
 
 
 def build_get_account_proto(account: bytes, correlation_id_bytes: bytes = b"") -> bytes:
@@ -685,11 +753,12 @@ def _parse_ack_message(msg: sequencer_pb2.AckMessage) -> dict[str, Any]:
     if outcome and outcome.kind:
         success = outcome.kind == sequencer_pb2.ACK_OUTCOME_KIND_APPLIED
         error_code = None
-        if outcome.HasField("business_error_code"):
+        if outcome.HasField("business_error_code") and outcome.business_error_code:
             error_code = outcome.business_error_code
-        elif outcome.HasField("system_error_code"):
+        elif outcome.HasField("system_error_code") and outcome.system_error_code:
             error_code = outcome.system_error_code
         if error_code is not None:
+            # APPLIED with a business code (e.g. Get Order 2003) is not applied.
             success = False
         order_status = None
         if outcome.HasField("order_status"):
@@ -789,13 +858,23 @@ def parse_mass_quote_ack(data: bytes) -> dict[str, Any]:
                 "fill_count": r.fill_count,
             }
         )
-    return {
+    out: dict[str, Any] = {
         "type": "mass_quote_ack",
         "node_id": a.node_id,
         "sequence": a.sequence,
         "correlation_id": a.correlation_id,
         "results": results,
     }
+    _add_whole_request_reject(out, a)
+    return out
+
+
+def _add_whole_request_reject(out: dict[str, Any], ack: Any) -> None:
+    """Copy a batch-level reject. A non-zero code means no leg was applied."""
+    if ack.HasField("error_code") and ack.error_code:
+        out["error_code"] = ack.error_code
+    if ack.HasField("reject_text"):
+        out["reject_text"] = ack.reject_text
 
 
 def parse_batch_cancel_ack(data: bytes) -> dict[str, Any]:
@@ -815,13 +894,15 @@ def parse_batch_cancel_ack(data: bytes) -> dict[str, Any]:
                 "error_code": r.error_code if r.HasField("error_code") else None,
             }
         )
-    return {
+    out: dict[str, Any] = {
         "type": "batch_cancel_ack",
         "node_id": a.node_id,
         "sequence": a.sequence,
         "correlation_id": a.correlation_id,
         "results": results,
     }
+    _add_whole_request_reject(out, a)
+    return out
 
 
 def parse_batch_modify_ack(data: bytes) -> dict[str, Any]:
@@ -841,13 +922,15 @@ def parse_batch_modify_ack(data: bytes) -> dict[str, Any]:
                 "error_code": r.error_code if r.HasField("error_code") else None,
             }
         )
-    return {
+    out: dict[str, Any] = {
         "type": "batch_modify_ack",
         "node_id": a.node_id,
         "sequence": a.sequence,
         "correlation_id": a.correlation_id,
         "results": results,
     }
+    _add_whole_request_reject(out, a)
+    return out
 
 
 def _parse_count_ack_message(
@@ -863,7 +946,7 @@ def _parse_count_ack_message(
         "sequence": msg.sequence,
         "count": getattr(msg, count_field),
         "order_ids": order_ids,
-        "error_code": msg.error_code if msg.HasField("error_code") else None,
+        "error_code": (msg.error_code if msg.HasField("error_code") and msg.error_code else None),
         "reject_text": msg.reject_text if msg.HasField("reject_text") else None,
     }
 
@@ -948,15 +1031,23 @@ def parse_order_update_proto(data: bytes) -> OrderUpdate:
     if msg.HasField("realized_pnl"):
         realized_pnl = str(msg.realized_pnl)
 
-    from .enums import OrderStatus, OrderUpdateType, Side
+    avg_fill_price: str | None = None
+    if msg.HasField("avg_fill_price"):
+        avg_fill_price = str(msg.avg_fill_price)
+
+    trading_fee: str | None = None
+    if msg.HasField("trading_fee"):
+        trading_fee = str(msg.trading_fee)
+
+    from .enums import Side
 
     return OrderUpdate(
         order_id=str(msg.order_id),
         account=_account_bytes_to_str(msg.account),
         symbol_id=int(msg.symbol_id),
         side=_SIDE_FROM_PROTO.get(msg.side, Side.BUY),
-        status=_ORDER_STATUS_FROM_PROTO.get(msg.order_status, OrderStatus.NEW),
-        update_type=_ORDER_UPDATE_TYPE_FROM_PROTO.get(msg.message_type, OrderUpdateType.OPEN),
+        status=_ORDER_STATUS_FROM_PROTO.get(msg.order_status),
+        update_type=_ORDER_UPDATE_TYPE_FROM_PROTO.get(msg.message_type),
         price=msg.price,
         quantity=msg.quantity,
         filled_qty=msg.filled_qty,
@@ -971,6 +1062,13 @@ def parse_order_update_proto(data: bytes) -> OrderUpdate:
         timestamp=int(msg.timestamp),
         leverage=int(msg.leverage),
         realized_pnl=realized_pnl,
+        avg_fill_price=avg_fill_price,
+        trading_fee=trading_fee,
+        triggered_order_id=(
+            str(msg.triggered_order_id)
+            if msg.HasField("triggered_order_id") and msg.triggered_order_id
+            else None
+        ),
     )
 
 
@@ -1002,6 +1100,104 @@ def parse_position_row_proto(row: sequencer_pb2.PositionRow) -> PositionRow:
         notional=notional,
         mark_publish_time_sec=mpts,
     )
+
+
+_TPSL_STATUS_FROM_PROTO = {
+    1: "PENDING",
+    2: "ACTIVE",
+    3: "TRIGGERED",
+    4: "CANCELLED",
+}
+_CLOSE_REASON_FROM_PROTO = {
+    1: "MANUAL",
+    2: "TAKE_PROFIT",
+    3: "STOP_LOSS",
+    4: "ADL",
+    5: "LIQUIDATION",
+}
+
+
+def _optional_text(msg: Any, field: str) -> str | None:
+    if not msg.HasField(field):
+        return None
+    text = str(getattr(msg, field))
+    return text or None
+
+
+def parse_order_row_proto(row: sequencer_pb2.OrderRow) -> OrderRow:
+    """Map a decrypted ``OrderRow`` onto the public dataclass."""
+    status = (
+        _ORDER_STATUS_FROM_PROTO[row.order_status].value
+        if row.order_status in _ORDER_STATUS_FROM_PROTO
+        else ""
+    )
+    side = _SIDE_FROM_PROTO[row.side].value if row.side in _SIDE_FROM_PROTO else ""
+    order_type = (
+        _ORDER_TYPE_FROM_PROTO[row.order_type].value
+        if row.order_type in _ORDER_TYPE_FROM_PROTO
+        else ""
+    )
+    tif = (
+        _TIME_IN_FORCE_FROM_PROTO[row.time_in_force].value
+        if row.time_in_force in _TIME_IN_FORCE_FROM_PROTO
+        else ""
+    )
+    cancel_reason = None
+    if row.HasField("cancel_reason"):
+        mapped = _CANCEL_REASON_FROM_PROTO.get(row.cancel_reason)
+        cancel_reason = mapped.value if mapped is not None else None
+    tpsl_status = None
+    if row.HasField("tpsl_status"):
+        tpsl_status = _TPSL_STATUS_FROM_PROTO.get(row.tpsl_status)
+    close_reason = None
+    if row.HasField("close_reason"):
+        close_reason = _CLOSE_REASON_FROM_PROTO.get(row.close_reason)
+    return OrderRow(
+        order_id=str(row.order_id),
+        symbol_id=int(row.symbol_id),
+        side=side,
+        order_type=order_type,
+        status=status,
+        price=str(row.price) if row.price else "",
+        quantity=str(row.quantity) if row.quantity else "",
+        filled_qty=str(row.filled_qty) if row.filled_qty else "",
+        remaining_qty=str(row.remaining_qty) if row.remaining_qty else "",
+        time_in_force=tif,
+        leverage=int(row.leverage),
+        timestamp=int(row.timestamp),
+        correlation_id=_correlation_id_to_int(row.correlation_id) if row.correlation_id else 0,
+        expiry_time=int(row.expiry_time) if row.HasField("expiry_time") else None,
+        reduce_only=bool(row.reduce_only),
+        post_only=bool(row.post_only),
+        take_profit=_optional_text(row, "take_profit"),
+        stop_loss=_optional_text(row, "stop_loss"),
+        tpsl_status=tpsl_status,
+        close_reason=close_reason,
+        peg_offset_bps=int(row.peg_offset_bps) if row.HasField("peg_offset_bps") else None,
+        trigger_price=_optional_text(row, "trigger_price"),
+        avg_fill_price=_optional_text(row, "avg_fill_price"),
+        cancel_reason=cancel_reason,
+        reject_reason_code=(
+            int(row.reject_reason_code) if row.HasField("reject_reason_code") else None
+        ),
+        realized_pnl=_optional_text(row, "realized_pnl"),
+        trading_fee=_optional_text(row, "trading_fee"),
+        terminal_timestamp=(
+            int(row.terminal_timestamp) if row.HasField("terminal_timestamp") else None
+        ),
+        client_order_id=_optional_text(row, "client_order_id"),
+        triggered_order_id=(
+            str(row.triggered_order_id)
+            if row.HasField("triggered_order_id") and row.triggered_order_id
+            else None
+        ),
+    )
+
+
+def parse_get_order_reply_proto(msg: sequencer_pb2.GetOrderReply) -> OrderRow | None:
+    if not msg.HasField("order"):
+        return None
+    return parse_order_row_proto(msg.order)
 
 
 def parse_open_orders_snapshot_proto(msg: sequencer_pb2.OpenOrdersSnapshot) -> OpenOrdersSnapshot:
@@ -1065,30 +1261,38 @@ def parse_open_orders_snapshot(data: bytes) -> OpenOrdersSnapshot:
     raise ValueError(f"payload is not an open_orders_snapshot (got {variant!r})")
 
 
-def parse_account_margin_update_proto(
-    msg: sequencer_pb2.AccountMarginUpdate,
-) -> AccountMarginUpdate:
+def parse_account_summary_update_proto(
+    msg: sequencer_pb2.AccountSummaryUpdate,
+) -> AccountSummaryUpdate:
     summary = None
     if msg.HasField("summary"):
         a = msg.summary
-        summary = AccountMarginSummary(
-            total_collateral=str(a.total_collateral),
+        summary = AccountSummary(
+            cash_balance=str(a.cash_balance),
+            unrealized_pnl=str(a.unrealized_pnl),
+            equity=str(a.equity),
             position_margin=str(a.position_margin),
-            reserved_order_margin=str(a.reserved_order_margin),
-            free_collateral=str(a.free_collateral),
+            order_margin=str(a.order_margin),
+            initial_margin=str(a.initial_margin),
+            maintenance_margin=str(a.maintenance_margin),
+            available=str(a.available),
+            withdrawable=str(a.withdrawable),
+            pending_withdrawals=str(a.pending_withdrawals),
+            realized_pnl=str(a.realized_pnl),
         )
-    return AccountMarginUpdate(
+    return AccountSummaryUpdate(
         account=_account_bytes_to_str(msg.account),
         server_timestamp=int(msg.server_timestamp),
         summary=summary,
+        as_of_tx=int(msg.as_of_tx),
     )
 
 
 def parse_node_response_snapshot(data: bytes, message_type: str | None = None) -> tuple[str, Any]:
     """Decode REST snapshot plaintext into ``(variant, parsed)``."""
     expected = message_type.replace("-", "_") if message_type else None
-    if expected in ("account_margin", "account_update"):
-        expected = "account_margin_update"
+    if expected in ("account_margin", "account_margin_update", "account_update"):
+        expected = "account_summary_update"
     return _parse_node_response_with_expected(data, expected)
 
 
@@ -1104,6 +1308,7 @@ def parse_positions_snapshot_proto(msg: sequencer_pb2.PositionsSnapshot) -> Posi
         server_timestamp=int(msg.server_timestamp),
         source=_parse_positions_snapshot_source(int(msg.source)),
         correlation_id=corr,
+        as_of_tx=int(msg.as_of_tx),
     )
 
 
@@ -1152,9 +1357,62 @@ SequencerPush: TypeAlias = (
     | BalanceUpdate
     | FundingRateUpdate
     | LeverageSettings
-    | AccountMarginUpdate
+    | AccountSummaryUpdate
     | UnknownSequencerPush
 )
+
+
+def _json_str(obj: dict, key: str) -> str:
+    value = obj.get(key)
+    if value is None:
+        return "0"
+    text = str(value).strip()
+    return text or "0"
+
+
+def parse_account_update_json(msg: dict, account: str) -> AccountSummaryUpdate | None:
+    """Map a plaintext WebSocket ``account_update``.
+
+    ``summary`` is an :class:`AccountSummary` or JSON null. Null means the
+    sequencer has not sent totals yet (unknown), not a zero account.
+    """
+    if not isinstance(msg, dict) or msg.get("type") != "account_update":
+        return None
+    raw = msg.get("summary")
+    summary: AccountSummary | None
+    if raw is None:
+        summary = None
+    elif isinstance(raw, dict):
+        summary = AccountSummary(
+            cash_balance=_json_str(raw, "cash_balance"),
+            unrealized_pnl=_json_str(raw, "unrealized_pnl"),
+            equity=_json_str(raw, "equity"),
+            position_margin=_json_str(raw, "position_margin"),
+            order_margin=_json_str(raw, "order_margin"),
+            initial_margin=_json_str(raw, "initial_margin"),
+            maintenance_margin=_json_str(raw, "maintenance_margin"),
+            available=_json_str(raw, "available"),
+            withdrawable=_json_str(raw, "withdrawable"),
+            pending_withdrawals=_json_str(raw, "pending_withdrawals"),
+            realized_pnl=_json_str(raw, "realized_pnl"),
+        )
+    else:
+        summary = None
+    timestamp = msg.get("timestamp") or msg.get("server_timestamp") or 0
+    try:
+        server_timestamp = int(timestamp)
+    except (TypeError, ValueError):
+        server_timestamp = 0
+    try:
+        as_of_tx = int(msg.get("as_of_tx") or 0)
+    except (TypeError, ValueError):
+        as_of_tx = 0
+    return AccountSummaryUpdate(
+        account=account,
+        server_timestamp=server_timestamp,
+        summary=summary,
+        as_of_tx=as_of_tx,
+    )
 
 
 def parse_funding_rate_snapshot_json(msg: dict) -> list[FundingRateUpdate]:
@@ -1212,8 +1470,8 @@ def parse_sequencer_to_edge_message(data: bytes, message_type: str | None = None
         msg = sequencer_pb2.LeverageSettings()
         msg.ParseFromString(data)
         return parse_leverage_settings_proto(msg)
-    if mt in ("account_margin_update", "account_update"):
-        msg = sequencer_pb2.AccountMarginUpdate()
+    if mt in ("account_summary_update", "account_margin_update", "account_update"):
+        msg = sequencer_pb2.AccountSummaryUpdate()
         msg.ParseFromString(data)
-        return parse_account_margin_update_proto(msg)
+        return parse_account_summary_update_proto(msg)
     return UnknownSequencerPush(oneof_field=mt or None)

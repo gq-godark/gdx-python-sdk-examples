@@ -60,3 +60,10 @@ def make_order_error_from_json(
                 final_reason = f"{entry.reason} ({entry.symbolic}, code={entry.code})"
 
     return OrderError(final_reason, error_code=final_code)
+
+
+def raise_whole_request_reject(parsed: dict) -> None:
+    """Raise when a batch ack carries a batch-level code. No leg was applied."""
+    code = parsed.get("error_code")
+    if code:
+        raise make_order_error_from_json(parsed.get("reject_text"), str(code))

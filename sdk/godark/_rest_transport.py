@@ -2,10 +2,33 @@
 
 from __future__ import annotations
 
+import json
+import time
 from collections.abc import Mapping
 from typing import Any
 
 import httpx
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+from ._signature import load_private_key, sign_request
+from .errors import RateLimitError, SessionError
+
+
+def _retry_after_ms(response: httpx.Response) -> int | None:
+    """Parse a delta-seconds ``Retry-After`` header into milliseconds."""
+    raw = response.headers.get("Retry-After")
+    if raw is None:
+        return None
+    text = str(raw).strip()
+    if not text:
+        return None
+    try:
+        seconds = float(text)
+    except ValueError:
+        return None
+    if seconds < 0:
+        return None
+    return int(seconds * 1000)
 
 
 class RestEnvelopeError(Exception):
@@ -31,8 +54,18 @@ def _unwrap(env: dict[str, Any]) -> dict[str, Any]:
     return data
 
 
+def _json_body(body: Mapping[str, Any]) -> bytes:
+    return json.dumps(dict(body), separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+
 class RestTransport:
-    """Thin ``httpx`` wrapper — asserts docs envelope shape."""
+    """Thin ``httpx`` wrapper — asserts docs envelope shape.
+
+    Public GETs (``/api/v1/time``, ``/api/v1/instruments``, ``/api/v1/rate-limits``,
+    and the public market-data snapshots) are unsigned. Every other request is
+    Ed25519-signed with the API key the transport was constructed with. The signed
+    path is the path this client actually requests, query string included.
+    """
 
     def __init__(
         self,
@@ -40,8 +73,15 @@ class RestTransport:
         transport: httpx.BaseTransport | None = None,
         *,
         timeout: float = 30.0,
+        api_key_id: str | None = None,
+        private_key: Ed25519PrivateKey | str | None = None,
     ) -> None:
         self._base = base_url.rstrip("/")
+        self._api_key_id = api_key_id
+        if isinstance(private_key, str):
+            self._private_key: Ed25519PrivateKey | None = load_private_key(private_key)
+        else:
+            self._private_key = private_key
         self._client = httpx.AsyncClient(
             base_url=self._base,
             transport=transport,
@@ -50,6 +90,47 @@ class RestTransport:
 
     async def aclose(self) -> None:
         await self._client.aclose()
+
+    def _require_signer(self) -> tuple[str, Ed25519PrivateKey]:
+        if not (self._api_key_id and self._private_key is not None):
+            raise SessionError("REST request requires api_key_id and private_key")
+        return self._api_key_id, self._private_key
+
+    async def _signed(
+        self,
+        method: str,
+        path: str,
+        *,
+        content: bytes = b"",
+        params: Mapping[str, Any] | None = None,
+    ) -> httpx.Response:
+        key_id, private_key = self._require_signer()
+        method_up = method.upper()
+        headers: dict[str, str] = {}
+        if content:
+            headers["Content-Type"] = "application/json"
+        request = self._client.build_request(
+            method_up,
+            path,
+            params=dict(params) if params else None,
+            content=content if content else None,
+            headers=headers,
+        )
+        signed_path = request.url.raw_path.decode("ascii")
+        timestamp_ms = int(time.time() * 1000)
+        request.headers["API-Key"] = key_id
+        request.headers["API-Timestamp"] = str(timestamp_ms)
+        request.headers["API-Signature"] = sign_request(
+            private_key, timestamp_ms, method_up, signed_path, content
+        )
+        response = await self._client.send(request)
+        if response.status_code == 429:
+            raise RateLimitError(
+                "rate limited",
+                retry_after_ms=_retry_after_ms(response),
+            )
+        response.raise_for_status()
+        return response
 
     async def time_public(self) -> dict[str, Any]:
         r = await self._client.get("/api/v1/time")
@@ -61,189 +142,38 @@ class RestTransport:
         r.raise_for_status()
         return _unwrap(r.json())
 
-    async def auth_token(
-        self,
-        *,
-        grant_type: str | None = None,
-        client_id: str | None = None,
-        client_secret: str | None = None,
-        passphrase: str | None = None,
-        token: str | None = None,
-    ) -> dict[str, Any]:
-        body: dict[str, Any] = {}
-        if token is not None:
-            body["token"] = token
-        else:
-            if grant_type is not None:
-                body["grant_type"] = grant_type
-            if client_id is not None:
-                body["client_id"] = client_id
-            if client_secret is not None:
-                body["client_secret"] = client_secret
-            if passphrase is not None:
-                body["passphrase"] = passphrase
-        r = await self._client.post("/api/v1/auth/token", json=body)
+    async def rate_limits_public(self) -> dict[str, Any]:
+        r = await self._client.get("/api/v1/rate-limits")
         r.raise_for_status()
         return _unwrap(r.json())
 
-    async def session_setup(self, *, bearer: str, client_ecdh_pubkey: str) -> dict[str, Any]:
-        """Deprecated: ECDH REST session setup is retired (HPKE is WS-only).
-
-        Kept for transport unit tests / legacy probes; ``GodarkRestClient`` never calls this.
-        """
-        r = await self._client.post(
-            "/api/v1/session/setup",
-            json={"client_ecdh_pubkey": client_ecdh_pubkey},
-            headers={"Authorization": f"Bearer {bearer}"},
-        )
-        r.raise_for_status()
+    async def post_encrypted(self, *, path: str, body: Mapping[str, Any]) -> dict[str, Any]:
+        r = await self._signed("POST", path, content=_json_body(body))
         return _unwrap(r.json())
 
-    async def post_encrypted(
-        self, *, path: str, bearer: str, body: Mapping[str, Any]
-    ) -> dict[str, Any]:
-        r = await self._client.post(
-            path,
-            json=dict(body),
-            headers={"Authorization": f"Bearer {bearer}"},
-        )
-        r.raise_for_status()
-        return _unwrap(r.json())
-
-    async def post_encrypted_order(self, *, bearer: str, body: Mapping[str, Any]) -> dict[str, Any]:
-        r = await self._client.post(
-            "/api/v1/orders",
-            json=dict(body),
-            headers={"Authorization": f"Bearer {bearer}"},
-        )
-        r.raise_for_status()
-        return _unwrap(r.json())
+    async def post_encrypted_order(self, *, body: Mapping[str, Any]) -> dict[str, Any]:
+        return await self.post_encrypted(path="/api/v1/orders", body=body)
 
     async def delete_encrypted_order(
         self,
         *,
-        bearer: str,
         order_id: str,
         body: Mapping[str, Any],
     ) -> dict[str, Any]:
-        r = await self._client.request(
-            "DELETE",
-            f"/api/v1/orders/{order_id}",
-            json=dict(body),
-            headers={"Authorization": f"Bearer {bearer}"},
-        )
-        r.raise_for_status()
-        return _unwrap(r.json())
-
-    async def delete_encrypted_order_by_client_order_id(
-        self,
-        *,
-        bearer: str,
-        client_order_id: str,
-        body: Mapping[str, Any],
-    ) -> dict[str, Any]:
-        """``DELETE /api/v1/orders?client_order_id=`` — edge resolves server-side index."""
-        r = await self._client.request(
-            "DELETE",
-            "/api/v1/orders",
-            params={"client_order_id": client_order_id},
-            json=dict(body),
-            headers={"Authorization": f"Bearer {bearer}"},
-        )
-        r.raise_for_status()
+        r = await self._signed("DELETE", f"/api/v1/orders/{order_id}", content=_json_body(body))
         return _unwrap(r.json())
 
     async def patch_encrypted_order(
         self,
         *,
-        bearer: str,
         order_id: str,
         body: Mapping[str, Any],
     ) -> dict[str, Any]:
-        r = await self._client.patch(
-            f"/api/v1/orders/{order_id}",
-            json=dict(body),
-            headers={"Authorization": f"Bearer {bearer}"},
-        )
-        r.raise_for_status()
+        r = await self._signed("PATCH", f"/api/v1/orders/{order_id}", content=_json_body(body))
         return _unwrap(r.json())
 
-    async def get_order(self, *, bearer: str, order_id: str) -> dict[str, Any]:
-        r = await self._client.get(
-            f"/api/v1/orders/{order_id}",
-            headers={"Authorization": f"Bearer {bearer}"},
-        )
-        r.raise_for_status()
-        return _unwrap(r.json())
-
-    async def get_order_by_client_order_id(
-        self, *, bearer: str, client_order_id: str
-    ) -> dict[str, Any]:
-        r = await self._client.get(
-            "/api/v1/orders",
-            params={"client_order_id": client_order_id},
-            headers={"Authorization": f"Bearer {bearer}"},
-        )
-        r.raise_for_status()
-        return _unwrap(r.json())
-
-    async def register_client_order_mapping(
-        self,
-        *,
-        bearer: str,
-        client_order_id: str,
-        order_id: str,
-        correlation_id: str,
-    ) -> dict[str, Any]:
-        """``POST /api/v1/orders/_register_coid`` — push (coid, order_id) mapping post-decrypt.
-
-        ``correlation_id`` is the place-header u128 as a non-zero decimal string.
-        The edge rejects the mapping without it.
-        """
-        r = await self._client.post(
-            "/api/v1/orders/_register_coid",
-            json={
-                "client_order_id": client_order_id,
-                "order_id": order_id,
-                "correlation_id": correlation_id,
-            },
-            headers={"Authorization": f"Bearer {bearer}"},
-        )
-        r.raise_for_status()
-        return _unwrap(r.json())
-
-    async def get_order_history(self, *, bearer: str, limit: int = 50) -> dict[str, Any]:
-        """``GET /api/v1/orders/history`` — terminal rows (plaintext after edge decrypt)."""
-        r = await self._client.get(
-            "/api/v1/orders/history",
-            params={"limit": limit},
-            headers={"Authorization": f"Bearer {bearer}"},
-        )
-        r.raise_for_status()
-        data = r.json()
-        if isinstance(data, dict) and isinstance(data.get("data"), dict):
-            data = data["data"]
-        if not isinstance(data, dict):
-            raise RestEnvelopeError(1500, "expected order history object", None)
-        return data
-
-    async def revoke_token(self, *, bearer: str) -> dict[str, Any]:
-        r = await self._client.post(
-            "/api/v1/auth/token/revoke",
-            headers={"Authorization": f"Bearer {bearer}"},
-        )
-        r.raise_for_status()
-        return _unwrap(r.json())
-
-    async def post_encrypted_leverage(
-        self, *, bearer: str, body: Mapping[str, Any]
-    ) -> dict[str, Any]:
-        r = await self._client.post(
-            "/api/v1/leverage",
-            json=dict(body),
-            headers={"Authorization": f"Bearer {bearer}"},
-        )
-        r.raise_for_status()
+    async def post_encrypted_leverage(self, *, body: Mapping[str, Any]) -> dict[str, Any]:
+        r = await self._signed("POST", "/api/v1/leverage", content=_json_body(body))
         return _unwrap(r.json())
 
     async def get_funding_rates(self) -> list[Any]:

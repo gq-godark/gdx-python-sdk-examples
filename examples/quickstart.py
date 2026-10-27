@@ -5,8 +5,9 @@ from __future__ import annotations
 
 import asyncio
 import sys
+import uuid
 
-from dotenv import get_first, load_dotenv, print_order_error
+from dotenv import get_first, load_dotenv, print_order_error, private_key_material
 from godark import (
     Environment,
     GodarkClient,
@@ -32,7 +33,6 @@ from trade_safety import (
 async def main() -> int:
     load_dotenv()
 
-    legacy_key = get_first("GODARK_API_KEY", "GDX_API_KEY")
     client_kwargs: dict = {"environment": Environment.TESTNET}
     if edge := get_first("GODARK_EDGE_URL", "GDX_EDGE_URL"):
         client_kwargs["base_url"] = edge
@@ -43,28 +43,20 @@ async def main() -> int:
     elif deprecated_user_uuid:
         # Compatibility only. New integrations should configure GODARK_ACCOUNT.
         client_kwargs["user_uuid"] = deprecated_user_uuid
-    if legacy_key:
-        client_kwargs["api_key"] = legacy_key
-    else:
-        api_key_id = get_first("GODARK_API_KEY_ID", "GDX_API_KEY_ID")
-        api_secret = get_first("GODARK_API_SECRET", "GDX_API_SECRET")
-        passphrase = get_first("GODARK_PASSPHRASE", "GDX_PASSPHRASE")
-        if not (api_key_id and api_secret and passphrase):
-            print(
-                "Missing credentials: set GODARK_API_KEY_ID/GODARK_API_SECRET/GODARK_PASSPHRASE "
-                "or legacy GODARK_API_KEY for localnet.",
-                file=sys.stderr,
-            )
-            return 1
-        client_kwargs.update(
-            api_key_id=api_key_id,
-            api_secret=api_secret,
-            passphrase=passphrase,
+    api_key_id = get_first("GODARK_API_KEY_ID", "GDX_API_KEY_ID")
+    private_key = private_key_material()
+    if not (api_key_id and private_key):
+        print(
+            "Missing credentials: set GODARK_API_KEY_ID and GODARK_PRIVATE_KEY "
+            "(PEM) or GODARK_PRIVATE_KEY_PATH.",
+            file=sys.stderr,
         )
+        return 1
+    client_kwargs.update(api_key_id=api_key_id, private_key=private_key)
 
     rest_kwargs = {
         k: client_kwargs[k]
-        for k in ("api_key", "api_key_id", "api_secret", "passphrase", "account", "user_uuid")
+        for k in ("api_key_id", "private_key", "account", "user_uuid")
         if k in client_kwargs
     }
     if edge:
@@ -88,6 +80,7 @@ async def main() -> int:
                 # Book confirmation waits on private order updates; subscribe first.
                 await client.subscribe(["orders"])
                 await asyncio.sleep(0.35)
+                client_order_id = f"bot-{uuid.uuid4().hex[:16]}"
                 ack = await client.place_order(
                     SYMBOL,
                     Side.SELL,
@@ -96,12 +89,22 @@ async def main() -> int:
                     price=sell_px,
                     time_in_force=TimeInForce.GTC,
                     options=PlaceOrderOptions(post_only=True),
+                    client_order_id=client_order_id,
                 )
                 if not ack.success or not ack.order_id:
                     print(f"Place failed: {ack.error or ack.error_code}", file=sys.stderr)
                     return 1
                 own_id = str(ack.order_id)
                 print(f"Place OK — order_id={own_id} (post-only SELL @ {sell_px}, mark={mark})")
+                # A fresh session stands in for a lost acknowledgement: query
+                # before any retry, then cancel the venue id the query returns.
+                async with GodarkClient(**client_kwargs) as recovered:
+                    row = await recovered.get_order_by_client_id(client_order_id)
+                if row.order_id != own_id:
+                    raise RuntimeError(
+                        f"client id {client_order_id} recovered {row.order_id}, expected {own_id}"
+                    )
+                print(f"recovered order_id={row.order_id} via client_order_id={client_order_id}")
                 await cancel_own(client, own_id)
                 print(f"cancel OK — order_id={own_id}")
                 await assert_own_orders_flat(rest, {own_id}, baseline)

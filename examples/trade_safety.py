@@ -24,6 +24,8 @@ from godark import (
 SYMBOL = "BTC-USDC-PERP"
 BTC_SYMBOL_ID = 1
 OFFSET = Decimal("500")
+#: Localnet BTC tick. ``resolve_live_mark`` replaces it with ``tick_size`` from
+#: ``GET /api/v1/instruments`` when the edge returns one.
 TICK = Decimal("0.5")
 MAX_QTY = Decimal("0.001")
 QTY = "0.001"
@@ -113,6 +115,18 @@ def mark_from_position_rows(rows: object, symbol_id: int = BTC_SYMBOL_ID) -> str
     return None
 
 
+async def _load_tick(rest: GodarkRestClient) -> None:
+    global TICK
+    try:
+        data = await rest.get_instruments()
+    except Exception:
+        return
+    for row in data.get("instruments", []):
+        if row.get("symbol") == SYMBOL and row.get("tick_size"):
+            TICK = Decimal(str(row["tick_size"]))
+            return
+
+
 async def resolve_live_mark(
     rest: GodarkRestClient,
     *,
@@ -120,6 +134,7 @@ async def resolve_live_mark(
     symbol_id: int = BTC_SYMBOL_ID,
 ) -> str:
     """Env override, else a snapshot mark, else public open interest. Empty means no trade."""
+    await _load_tick(rest)
     raw = get_first("GODARK_E2E_PRICE", "GDX_E2E_PRICE", "GDX_LIVE_PRICE")
     if raw:
         _parse_mark(raw)
@@ -152,7 +167,7 @@ def open_order_ids(snap) -> set[str]:
 
 
 async def read_book(rest: GodarkRestClient):
-    if not rest.bearer_token:
+    if not rest.authenticated:
         await rest.connect()
     orders = await rest.get_open_orders()
     positions = await rest.get_positions()

@@ -11,7 +11,7 @@ import asyncio
 import sys
 from collections import defaultdict, deque
 
-from dotenv import get_first, load_dotenv, print_order_error
+from dotenv import get_first, load_dotenv, print_order_error, private_key_material
 from godark import (
     BalanceUpdate,
     Environment,
@@ -52,7 +52,6 @@ async def main() -> int:
     print(sep)
     print("Sample orders are post-only LIMIT, priced from the live mark")
 
-    legacy_key = get_first("GODARK_API_KEY", "GDX_API_KEY")
     edge = get_first("GODARK_EDGE_URL", "GDX_EDGE_URL")
     print(f"Endpoint: {edge or Environment.TESTNET.edge_base_url}")
 
@@ -78,31 +77,22 @@ async def main() -> int:
     }
     if edge:
         client_kwargs["base_url"] = edge
-    if legacy_key:
-        client_kwargs["api_key"] = legacy_key
-        if account := get_first("GODARK_ACCOUNT", "GDX_ACCOUNT"):
-            client_kwargs["account"] = account
-    else:
-        api_key_id = get_first("GODARK_API_KEY_ID", "GDX_API_KEY_ID")
-        api_secret = get_first("GODARK_API_SECRET", "GDX_API_SECRET")
-        passphrase = get_first("GODARK_PASSPHRASE", "GDX_PASSPHRASE")
-        if not (api_key_id and api_secret and passphrase):
-            print(
-                "Missing GODARK_API_KEY_ID / GODARK_API_SECRET / GODARK_PASSPHRASE "
-                "or legacy GODARK_API_KEY for localnet.",
-                file=sys.stderr,
-            )
-            return 1
-        client_kwargs.update(
-            api_key_id=api_key_id,
-            api_secret=api_secret,
-            passphrase=passphrase,
+    if account := get_first("GODARK_ACCOUNT", "GDX_ACCOUNT"):
+        client_kwargs["account"] = account
+    api_key_id = get_first("GODARK_API_KEY_ID", "GDX_API_KEY_ID")
+    private_key = private_key_material()
+    if not (api_key_id and private_key):
+        print(
+            "Missing GODARK_API_KEY_ID and GODARK_PRIVATE_KEY (PEM) or GODARK_PRIVATE_KEY_PATH.",
+            file=sys.stderr,
         )
+        return 1
+    client_kwargs.update(api_key_id=api_key_id, private_key=private_key)
 
     client = GodarkClient(**client_kwargs)
     rest_kwargs = {
         k: client_kwargs[k]
-        for k in ("api_key", "api_key_id", "api_secret", "passphrase", "account", "user_uuid")
+        for k in ("api_key_id", "private_key", "account", "user_uuid")
         if k in client_kwargs
     }
     if edge:
@@ -235,6 +225,14 @@ async def main() -> int:
                 badges += "  reduce_only=true"
             if u.post_only:
                 badges += "  post_only=true"
+            # Exact decimal strings. Absent fields stay omitted; price is the
+            # submitted limit and is never used as a stand-in for VWAP.
+            if u.avg_fill_price is not None:
+                badges += f"  avg_fill_price={u.avg_fill_price}"
+            if u.trading_fee is not None:
+                badges += f"  trading_fee={u.trading_fee}"
+            if u.realized_pnl is not None:
+                badges += f"  realized_pnl={u.realized_pnl}"
             print(
                 f"ORDER  {u.update_type}  id={u.order_id}  status={u.status}  "
                 f"filled={u.filled_qty}  remaining={u.remaining_qty}{badges}",

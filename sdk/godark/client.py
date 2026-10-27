@@ -7,15 +7,19 @@ import base64
 import contextlib
 import logging
 import os
+import random
 import time
 import uuid
 from collections.abc import AsyncIterator, Callable
 from enum import Enum
 from typing import Any, Literal, TypeVar
 
-from . import _identity, _proto
+from websockets.exceptions import ConnectionClosed
+
+from . import _identity, _order_recovery, _proto
 from ._hpke import pinned_sequencer_static_pub
 from ._session import CryptoSession
+from ._signature import load_private_key, sign_request
 from ._symbols import (
     InstrumentDecimals,
     load_instruments_from_edge,
@@ -34,17 +38,20 @@ from .enums import (
     TimeInForce,
 )
 from .errors import (
+    AckDecryptError,
     AuthenticationError,
     ConnectionError,
     EncryptionError,
     GodarkError,
     OrderError,
+    RateLimitError,
+    RetryablePlace,
     SessionError,
     TimeoutError,
 )
-from .order_error_code import make_order_error_from_json
+from .order_error_code import make_order_error_from_json, raise_whole_request_reject
 from .types import (
-    AccountMarginUpdate,
+    AccountSummaryUpdate,
     BalanceUpdate,
     BatchCancelAck,
     BatchCancelLegResult,
@@ -58,6 +65,7 @@ from .types import (
     MassQuoteLegResult,
     OpenOrdersSnapshot,
     OrderAck,
+    OrderRow,
     OrderUpdate,
     PlaceOrderOptions,
     PositionsSnapshot,
@@ -73,6 +81,39 @@ TStream = TypeVar("TStream")
 
 logger = logging.getLogger("godark")
 
+
+def sign_websocket_login(private_key, timestamp_ms: int) -> str:
+    """Base64 Ed25519 signature of ``{timestamp}GET/ws/v1`` with an empty body."""
+    return sign_request(private_key, timestamp_ms, "GET", "/ws/v1", b"")
+
+
+def _unknown_place_transport_error(exc: BaseException) -> bool:
+    """Timeout, disconnect, or an ack that arrived but did not decrypt.
+
+    An encrypt failure before send is :class:`EncryptionError` and stays final.
+    """
+    if isinstance(exc, AckDecryptError):
+        return True
+    return isinstance(exc, TimeoutError | ConnectionError | ConnectionClosed | OSError)
+
+
+def _unknown_place_business_error(exc: BaseException) -> bool:
+    """``SYSTEM_UNAVAILABLE`` has no definitive ack. Other business codes are final."""
+    if not isinstance(exc, OrderError) or isinstance(exc, RetryablePlace):
+        return False
+    return (exc.error_code or "").strip().upper() == "SYSTEM_UNAVAILABLE"
+
+
+def _cleartext_ack_rejected(msg: dict) -> bool:
+    """A cleartext ack is a reject when success is false or the code is not zero."""
+    if not msg.get("success"):
+        return True
+    raw_code = msg.get("error_code")
+    if raw_code is None:
+        return False
+    return str(raw_code).strip() not in ("", "0")
+
+
 _REQUEST_TYPE_MAP = {"place": "place", "cancel": "cancel", "modify": "modify"}
 
 # Encrypted command request_type -> the ack message_type it resolves on. Batched
@@ -87,6 +128,7 @@ _INFLIGHT_ACK_TYPE = {
     "cancel_all": "cancel_all_ack",
     "close_all": "close_all_ack",
     "reverse": "reverse_ack",
+    "get_order": "get_order",
 }
 
 # Testnet WebSocket origin (GodarkClient appends `/ws/v1`).
@@ -199,11 +241,16 @@ def _resolve_account(explicit: str | None) -> str | None:
     return None
 
 
-def _resolve_passphrase(explicit: str | None) -> str | None:
-    """Resolve passphrase: constructor arg wins, then env vars."""
+def _resolve_private_key_material(explicit: str | None) -> str | None:
+    """Resolve PKCS#8 PEM text or a path: constructor arg wins, then env."""
     if explicit is not None and str(explicit).strip() != "":
         return str(explicit).strip()
-    for key in ("GODARK_PASSPHRASE", "GDX_PASSPHRASE"):
+    for key in (
+        "GODARK_PRIVATE_KEY",
+        "GDX_PRIVATE_KEY",
+        "GODARK_PRIVATE_KEY_PATH",
+        "GDX_PRIVATE_KEY_PATH",
+    ):
         v = os.environ.get(key, "").strip()
         if v:
             return v
@@ -251,10 +298,9 @@ class GodarkClient:
 
     Parameters:
         api_key: Legacy single opaque API key.
-        api_key_id: Key-pair public ID (use with ``api_secret`` and ``passphrase``).
-        api_secret: Key-pair secret (use with ``api_key_id`` and ``passphrase``).
-        passphrase: User-chosen API key passphrase (required with key pair; also reads
-            ``GODARK_PASSPHRASE`` / ``GDX_PASSPHRASE``).
+        api_key_id: Public API key id (use with ``private_key``).
+        private_key: Ed25519 PKCS#8 PEM string or a path to that file. Also reads
+            ``GODARK_PRIVATE_KEY`` / ``GDX_PRIVATE_KEY`` (and ``*_PATH``).
         environment: Named deployment preset (``Environment.TESTNET`` default).
             Supplies the default edge URL and, for Testnet/Devnet, each
             environment's published sequencer HPKE pin when those are not
@@ -280,7 +326,7 @@ class GodarkClient:
     Usage::
 
         async with GodarkClient(
-            api_key_id="gdk_…", api_secret="…", passphrase="your-passphrase"
+            api_key_id="gdk_…", private_key="-----BEGIN PRIVATE KEY-----\\n…\\n-----END PRIVATE KEY-----"
         ) as client:
             ...
 
@@ -303,8 +349,7 @@ class GodarkClient:
         api_key: str | None = None,
         *,
         api_key_id: str | None = None,
-        api_secret: str | None = None,
-        passphrase: str | None = None,
+        private_key: str | None = None,
         environment: Environment = Environment.TESTNET,
         base_url: str | None = None,
         account: str | None = None,
@@ -316,27 +361,21 @@ class GodarkClient:
         hpke_static_public_key_hex: str | None = None,
         user_uuid: str | None = None,
     ):
-        if api_key_id is not None or api_secret is not None:
-            if api_key_id is None or api_secret is None:
-                raise ValueError("api_key_id and api_secret must be provided together")
+        if api_key_id is not None or private_key is not None:
             if api_key is not None:
-                raise ValueError("use either api_key or (api_key_id, api_secret), not both")
-            resolved_passphrase = _resolve_passphrase(passphrase)
-            if resolved_passphrase is None:
-                raise ValueError("passphrase is required when using api_key_id and api_secret")
+                raise ValueError("use either api_key or (api_key_id, private_key), not both")
+            material = _resolve_private_key_material(private_key)
+            if api_key_id is None or material is None:
+                raise ValueError("api_key_id and private_key must be provided together")
             self._api_key_id = api_key_id
-            self._api_secret = api_secret
-            self._passphrase = resolved_passphrase
+            self._private_key = load_private_key(material)
             self._auth_token: str | None = None
         elif api_key is not None:
-            if passphrase is not None and str(passphrase).strip() != "":
-                raise ValueError("passphrase must not be set when using legacy api_key")
             self._api_key_id = None
-            self._api_secret = None
-            self._passphrase = None
+            self._private_key = None
             self._auth_token = api_key
         else:
-            raise ValueError("provide api_key or both api_key_id and api_secret")
+            raise ValueError("provide api_key or both api_key_id and private_key")
 
         if not isinstance(environment, Environment):
             raise TypeError("environment must be an Environment")
@@ -381,7 +420,6 @@ class GodarkClient:
         self._account_id: str | None = None
         self._login_session_id: str | None = None
         self._token_expires_at: str | None = None
-        self._cancel_on_disconnect = False
         self._connected = False
         # The ack message_type the currently in-flight encrypted command waits
         # for (set by _send_encrypted_command); guards batch acks from being
@@ -407,7 +445,7 @@ class GodarkClient:
         self._margin_alert_queue: asyncio.Queue[MarginAlert] = asyncio.Queue(
             maxsize=stream_buffer_size
         )
-        self._account_margin_queue: asyncio.Queue[AccountMarginUpdate] = asyncio.Queue(
+        self._account_summary_queue: asyncio.Queue[AccountSummaryUpdate] = asyncio.Queue(
             maxsize=stream_buffer_size
         )
         self._funding_rate_queue: asyncio.Queue[FundingRateUpdate] = asyncio.Queue(
@@ -434,7 +472,7 @@ class GodarkClient:
         self._system_health_callbacks: list[Callable[[SystemHealthUpdate], None]] = []
         self._balance_callbacks: list[Callable[[BalanceUpdate], None]] = []
         self._margin_alert_callbacks: list[Callable[[MarginAlert], None]] = []
-        self._account_margin_callbacks: list[Callable[[AccountMarginUpdate], None]] = []
+        self._account_summary_callbacks: list[Callable[[AccountSummaryUpdate], None]] = []
         self._funding_rate_callbacks: list[Callable[[FundingRateUpdate], None]] = []
         self._volume_callbacks: list[Callable[[dict[str, Any]], None]] = []
         self._open_interest_callbacks: list[Callable[[dict[str, Any]], None]] = []
@@ -446,12 +484,15 @@ class GodarkClient:
         self._place_outcome_waiters: list[dict[str, Any]] = []
         self._recent_terminal_updates: list[OrderUpdate] = []
         self._pending_encrypted_by_nonce: dict[int, dict] = {}
-        # Filled only after POST /orders/_register_coid returns HTTP 200.
-        self._local_coid_index: dict[str, str] = {}
 
         self._reconnect_task: asyncio.Task | None = None
         self._reconnect_attempts = 0
+        self._backoff_base = 1.0
         self._max_backoff = 15.0
+        self._rng = random.Random()
+        self._sleep = asyncio.sleep
+        self._retry_after_s = 0.0
+        self._recovery_get_sent = False
         self._intentional_close = False
 
     @property
@@ -479,11 +520,6 @@ class GodarkClient:
         """Docs ``op: login`` token expiry timestamp, when supplied by the edge."""
         return self._token_expires_at
 
-    @property
-    def cancel_on_disconnect(self) -> bool:
-        """Effective docs ``cancel_on_disconnect`` setting for this socket."""
-        return self._cancel_on_disconnect
-
     # ------------------------------------------------------------------
     # Lifecycle
     # ------------------------------------------------------------------
@@ -506,10 +542,23 @@ class GodarkClient:
         self._transport.on_disconnect = self._on_transport_disconnect
         self._transport.on_stale = self._on_transport_stale
 
-        auth_token = await self._resolve_ws_login_token()
-        auth_result = await self._transport.authenticate(auth_token)
+        if self._api_key_id and self._private_key is not None:
+            timestamp_ms = int(time.time() * 1000)
+            auth_result = await self._transport.authenticate_signed(
+                self._api_key_id,
+                timestamp_ms,
+                sign_websocket_login(self._private_key, timestamp_ms),
+            )
+        else:
+            auth_token = await self._resolve_ws_login_token()
+            auth_result = await self._transport.authenticate(auth_token)
         if not auth_result.get("success"):
             await self._transport.disconnect()
+            if auth_result.get("code") in (429, 1429):
+                raise RateLimitError(
+                    auth_result.get("error", "rate limited"),
+                    retry_after_ms=auth_result.get("retry_after_ms"),
+                )
             raise AuthenticationError(auth_result.get("error", "authentication failed"))
 
         account = auth_result.get("account") or self._config_account
@@ -537,7 +586,6 @@ class GodarkClient:
             if auth_result.get("token_expires_at") is not None
             else None
         )
-        self._cancel_on_disconnect = bool(auth_result.get("cancel_on_disconnect", False))
 
         try:
             self._conn_id = int(auth_result["conn_id"])
@@ -610,12 +658,14 @@ class GodarkClient:
         request. ``confirmation="book"`` (the default) waits for the subsequent
         OPEN, REJECTED, FILLED, PARTIALLY_FILLED, or CANCELLED order update.
 
-        When ``client_order_id`` is set, a successful place is followed by
-        ``POST /api/v1/orders/_register_coid``. The edge only accepts that
-        mapping for a WebSocket place, which arms the header correlation.
-        ``correlation_id`` is the decimal u128 of that same header id, and
-        ``order_id`` is the decimal sequencer id. A non-2xx response, including
-        400, is raised. The in-memory coid cache is written only after HTTP 200.
+        ``client_order_id`` is sealed inside ``PlaceOrderInput``. The sequencer
+        owns the live ``(account, client_order_id)`` mapping. A timeout,
+        disconnect, ack decrypt failure, or ``SYSTEM_UNAVAILABLE`` before a
+        definitive ack queries Get Order exactly once by that client id.
+        An existing order is returned. A confirmed miss is
+        :class:`RetryablePlace` (``ORDER_NOT_FOUND``, safe to retry). A failed
+        query raises :class:`UnknownOutcome`. An unknown business code is final.
+        Disconnect does not cancel resting orders.
         """
         if confirmation not in ("ack", "book"):
             raise ValueError("confirmation must be 'ack' or 'book'")
@@ -625,6 +675,7 @@ class GodarkClient:
         otype_str = order_type.value if isinstance(order_type, OrderType) else order_type
         tif_str = time_in_force.value if isinstance(time_in_force, TimeInForce) else time_in_force
         corr_id = _new_correlation_id()
+        coid = _proto.normalize_client_order_id(client_order_id) or ""
 
         plaintext = _proto.build_place_order_proto(
             symbol_id=symbol_id,
@@ -641,13 +692,26 @@ class GodarkClient:
             options=options,
             timestamp=_timestamp_ns(),
             scale=self._resolve_scale(symbol),
+            client_order_id=coid or None,
         )
 
         waiter = self._register_place_outcome_waiter() if confirmation == "book" else None
+        self._recovery_get_sent = False
         try:
             ack = await self._send_encrypted_order("place", symbol_id, plaintext, corr_id)
-        except BaseException:
+        except BaseException as exc:
             self._cancel_place_outcome_waiter(waiter)
+            if _unknown_place_transport_error(exc) or _unknown_place_business_error(exc):
+                if not coid:
+                    from .errors import UnknownOutcome
+
+                    raise UnknownOutcome(
+                        "place outcome unknown; no client_order_id to query; do not retry the place"
+                    ) from exc
+                return await _order_recovery.resolve_unknown_place(
+                    lambda: self._recovery_get_order(coid),
+                    exc,
+                )
             raise
 
         if waiter is not None:
@@ -657,41 +721,51 @@ class GodarkClient:
                 or update.status == OrderStatus.REJECTED
             ):
                 raise make_order_error_from_json(update.msg, update.reject_reason)
-        if client_order_id and str(client_order_id).strip() and ack.success and ack.order_id:
-            await self._register_client_order_id(str(client_order_id), str(ack.order_id), corr_id)
         return ack
 
-    async def _register_client_order_id(
-        self, client_order_id: str, order_id: str, correlation_id: bytes
-    ) -> None:
-        """Push the cleartext coid map. Cache it only when the edge stores it."""
-        from ._rest_transport import RestTransport
-        from .rest_client import _correlation_id_decimal, _ws_origin_to_http_rest
+    async def _recovery_get_order(self, coid: str) -> OrderRow:
+        """Get Order by client id after an unknown place.
 
-        corr = _correlation_id_decimal(correlation_id)
-        if not corr:
-            raise OrderError("place correlation_id missing; cannot register client_order_id")
-        if not self._auth_token:
-            raise SessionError("not authenticated")
-        order_id_dec = str(order_id).strip()
-        if not order_id_dec.isdecimal():
-            raise OrderError("order_id must be a decimal string to register client_order_id")
-        http = RestTransport(_ws_origin_to_http_rest(self._base_url))
+        A dropped socket is reconnected first when ``auto_reconnect`` is on.
+        The reconnect wait and the query each get a fresh
+        ``command_timeout``; neither reuses the place budget.
+        """
+        budget = self._transport.command_timeout
+        if not self._is_ready():
+            if not self._auto_reconnect or self._intentional_close:
+                raise ConnectionError("disconnected and auto_reconnect is off")
+            await self._wait_until_ready(budget)
+        if self._recovery_get_sent:
+            from .errors import UnknownOutcome
+
+            raise UnknownOutcome("place outcome is unknown because Get Order was already sent")
+        self._recovery_get_sent = True
+        return await asyncio.wait_for(self.get_order_by_client_id(coid), timeout=budget)
+
+    def _is_ready(self) -> bool:
         try:
-            await http.register_client_order_mapping(
-                bearer=self._auth_token,
-                client_order_id=client_order_id,
-                order_id=order_id_dec,
-                correlation_id=corr,
-            )
-        finally:
-            await http.aclose()
-        self._local_coid_index[client_order_id] = order_id_dec
+            self._ensure_ready()
+        except GodarkError:
+            return False
+        return True
+
+    async def _wait_until_ready(self, timeout: float) -> None:
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        while not self._is_ready():
+            if self._intentional_close:
+                raise ConnectionError("client was closed")
+            if loop.time() >= deadline:
+                raise ConnectionError(f"reconnect did not finish within {timeout:g}s")
+            await asyncio.sleep(0.05)
 
     async def cancel_order(self, order_id: str, symbol: str = "BTC-USDC-PERP") -> OrderAck:
         """Cancel an order by ID."""
         self._ensure_ready()
-        symbol_id = self._resolve_symbol(symbol)
+        return await self._cancel_order_on(order_id, self._resolve_symbol(symbol))
+
+    async def _cancel_order_on(self, order_id: str, symbol_id: int) -> OrderAck:
+        self._ensure_ready()
         corr_id = _new_correlation_id()
 
         plaintext = _proto.build_cancel_order_proto(
@@ -702,6 +776,84 @@ class GodarkClient:
         )
 
         return await self._send_encrypted_order("cancel", symbol_id, plaintext, corr_id)
+
+    async def get_order(self, order_id: str) -> OrderRow:
+        """Decrypt ``GetOrderReply`` for a venue order id.
+
+        Unknown orders and orders owned by another account are the same
+        ``ORDER_NOT_FOUND`` error.
+        """
+        venue_id = int(order_id)
+        if venue_id <= 0:
+            raise ValueError("order_id must be a non-zero venue id")
+        return await self._get_order(order_id=venue_id)
+
+    async def get_order_by_client_id(self, client_order_id: str) -> OrderRow:
+        """Decrypt Get Order with ``client_order_id`` set and ``order_id`` unset."""
+        coid = _proto.require_client_order_id(client_order_id)
+        return await self._get_order(client_order_id=coid)
+
+    async def cancel_order_by_client_id(
+        self, client_order_id: str, symbol: str | None = None
+    ) -> OrderAck:
+        """Get Order by client id, then cancel the returned venue order id.
+
+        The cancel uses the symbol on the returned row. ``symbol`` is kept for
+        compatibility and is ignored. A terminal row raises :class:`OrderError`
+        and sends no cancel.
+        """
+        del symbol
+        coid = _proto.require_client_order_id(client_order_id)
+        row = await self.get_order_by_client_id(coid)
+        _order_recovery.check_cancellable_row(row)
+        return await self._cancel_order_on(row.order_id, int(row.symbol_id))
+
+    async def _get_order(
+        self, *, order_id: int = 0, client_order_id: str | None = None
+    ) -> OrderRow:
+        self._ensure_ready()
+        corr_id = _new_correlation_id()
+        plaintext = _proto.build_get_order_proto(
+            self._account_bytes(),
+            corr_id,
+            order_id=order_id,
+            client_order_id=client_order_id,
+        )
+        response = await self._send_encrypted_command(
+            "get_order",
+            "get_order",
+            self._query_symbol_id(),
+            plaintext,
+            corr_id,
+        )
+        return self._parse_get_order_response(response)
+
+    def _query_symbol_id(self) -> int:
+        """Header symbol for account-scoped queries. The body selects the order."""
+        if not self._symbol_map:
+            return 1
+        return next(iter(self._symbol_map.values()))
+
+    def _parse_get_order_response(self, msg: dict) -> OrderRow:
+        msg_type = msg.get("type")
+        if msg_type == "error":
+            raw_code = msg.get("error_code")
+            raise make_order_error_from_json(
+                msg.get("message"),
+                str(raw_code) if raw_code is not None else None,
+            )
+        if msg_type == "ack":
+            return _order_recovery.order_row_from_query("ack", msg)
+        if msg_type != "encrypted_push":
+            raise OrderError(f"Unexpected get order response type: {msg_type}")
+        message_type = str(msg.get("message_type") or "get_order")
+        plaintext = self._decrypt_push_body(msg, message_type)
+        if message_type == "ack":
+            return _order_recovery.order_row_from_query(
+                "ack", _proto.parse_node_response(plaintext)
+            )
+        variant, parsed = _proto.parse_node_response_snapshot(plaintext, message_type)
+        return _order_recovery.order_row_from_query(variant, parsed)
 
     async def modify_order(
         self,
@@ -1038,14 +1190,14 @@ class GodarkClient:
     def on_margin_alert(self, callback: Callable[[MarginAlert], None]) -> None:
         """Register for margin-tier transitions.
 
-        The current edge does not emit ``margin_alert``. Account margin arrives
-        as ``account_margin_update``; use :meth:`on_account_margin`.
+        The current edge does not emit ``margin_alert``. Account totals arrive
+        as ``account_update`` / ``account_summary_update``; use :meth:`on_account_summary`.
         """
         self._margin_alert_callbacks.append(callback)
 
-    def on_account_margin(self, callback: Callable[[AccountMarginUpdate], None]) -> None:
-        """Register for encrypted ``account_margin_update`` pushes."""
-        self._account_margin_callbacks.append(callback)
+    def on_account_summary(self, callback: Callable[[AccountSummaryUpdate], None]) -> None:
+        """Register for account summary pushes (encrypted or plaintext)."""
+        self._account_summary_callbacks.append(callback)
 
     def on_funding_rate_update(self, callback: Callable[[FundingRateUpdate], None]) -> None:
         """Register for per-symbol funding rate updates.
@@ -1107,14 +1259,14 @@ class GodarkClient:
         async for u in self._queue_iter(self._margin_alert_queue):
             yield u
 
-    async def account_margin_updates(self) -> AsyncIterator[AccountMarginUpdate]:
-        """Iterate encrypted ``account_margin_update`` pushes.
+    async def account_summary_updates(self) -> AsyncIterator[AccountSummaryUpdate]:
+        """Iterate account summary pushes.
 
-        Same buffer as :meth:`on_account_margin`. A consumer must drain this
+        Same buffer as :meth:`on_account_summary`. A consumer must drain this
         iterator or the callback; otherwise the capped queue drops the oldest
         update once it is full.
         """
-        async for u in self._queue_iter(self._account_margin_queue):
+        async for u in self._queue_iter(self._account_summary_queue):
             yield u
 
     async def funding_rate_updates(self) -> AsyncIterator[FundingRateUpdate]:
@@ -1305,7 +1457,7 @@ class GodarkClient:
             raise make_order_error_from_json(msg.get("message"), msg.get("error_code"))
 
         if msg_type == "ack":
-            if not msg.get("success"):
+            if _cleartext_ack_rejected(msg):
                 raw_code = msg.get("error_code")
                 raise make_order_error_from_json(
                     msg.get("reject_text")
@@ -1343,6 +1495,7 @@ class GodarkClient:
                     str(reject["error_code"]) if reject.get("error_code") is not None else None,
                 )
             raise OrderError(f"Expected mass_quote_ack, got {parsed.get('type')}")
+        raise_whole_request_reject(parsed)
 
         results = [
             MassQuoteLegResult(
@@ -1382,6 +1535,7 @@ class GodarkClient:
                     str(reject["error_code"]) if reject.get("error_code") is not None else None,
                 )
             raise OrderError(f"Expected batch_cancel_ack, got {parsed.get('type')}")
+        raise_whole_request_reject(parsed)
 
         results = [
             BatchCancelLegResult(
@@ -1416,6 +1570,7 @@ class GodarkClient:
                     str(reject["error_code"]) if reject.get("error_code") is not None else None,
                 )
             raise OrderError(f"Expected batch_modify_ack, got {parsed.get('type')}")
+        raise_whole_request_reject(parsed)
 
         results = [
             BatchModifyLegResult(
@@ -1492,11 +1647,11 @@ class GodarkClient:
 
     def _decrypt_ack_push(self, msg: dict) -> OrderAck:
         if msg.get("_decrypt_error"):
-            raise EncryptionError(f"Failed to decrypt ack: {msg['_decrypt_error']}")
+            raise AckDecryptError(f"Failed to decrypt ack: {msg['_decrypt_error']}")
         try:
             plaintext = self._decrypt_push_body(msg, "ack")
         except Exception as e:
-            raise EncryptionError(f"Failed to decrypt ack: {e}") from e
+            raise AckDecryptError(f"Failed to decrypt ack: {e}") from e
 
         ack_dict = _proto.parse_node_response(plaintext)
         if ack_dict.get("type") != "ack":
@@ -1553,8 +1708,18 @@ class GodarkClient:
                 with contextlib.suppress(Exception):
                     cb(msg)
             return
+        summary_update = _proto.parse_account_update_json(msg, self._account or "")
+        if summary_update is not None:
+            self._dispatch_account_summary(summary_update)
+            return
         for update in _proto.parse_funding_rate_snapshot_json(msg):
             self._dispatch_funding_rate_update(update)
+
+    def _dispatch_account_summary(self, update: AccountSummaryUpdate) -> None:
+        self._bounded_put(self._account_summary_queue, update)
+        for cb in self._account_summary_callbacks:
+            with contextlib.suppress(Exception):
+                cb(update)
 
     def _dispatch_funding_rate_update(self, update: FundingRateUpdate) -> None:
         if not update.funding_rate:
@@ -1568,6 +1733,30 @@ class GodarkClient:
         """Decrypt and dispatch an encrypted push frame."""
         self._dispatch_encrypted_push_in_order(msg)
 
+    def _ack_type_matches_expected(self, message_type: str, expected_ack_type: str) -> bool:
+        if message_type == expected_ack_type:
+            return True
+        # Some deployments echo generic ``ack`` for batch commands and Get Order.
+        return message_type == "ack" and expected_ack_type in (
+            "batch_cancel_ack",
+            "batch_modify_ack",
+            "mass_quote_ack",
+            "get_order",
+        )
+
+    def _ack_matches_inflight(self, message_type: str, msg: dict) -> bool:
+        """Whether this ack may complete the in-flight encrypted command.
+
+        Correlation may be echoed as decimal or hex; both normalize to one key.
+        """
+        key = EdgeTransport._normalize_correlation_key(msg.get("correlation_id"))
+        expected = self._expected_ack_by_correlation.get(key) if key else None
+        if expected is None:
+            expected = self._inflight_response_type
+        if expected is None:
+            return message_type == "ack"
+        return self._ack_type_matches_expected(message_type, expected)
+
     def _dispatch_encrypted_push_in_order(self, msg: dict) -> None:
         message_type = msg.get("message_type", "")
 
@@ -1580,6 +1769,7 @@ class GodarkClient:
             "close_all_ack",
             "reverse_ack",
             "tpsl_ack",
+            "get_order",
         ):
             # Resolve the in-flight command for any encrypted ack whose correlation
             # id matches the waiter (matches Go/Rust). Reject acks for batch ops
@@ -1588,7 +1778,8 @@ class GodarkClient:
                 msg["_decrypted_plaintext"] = self._decrypt_push_body(msg, message_type)
             except Exception as e:
                 msg["_decrypt_error"] = str(e)
-            self._transport.resolve_command(msg)
+            if self._ack_matches_inflight(message_type, msg):
+                self._transport.resolve_command(msg)
             return
 
         # Skip push types we don't have an AAD enum value for. The server
@@ -1679,11 +1870,8 @@ class GodarkClient:
                     cb(parsed)
             return
 
-        if isinstance(parsed, AccountMarginUpdate):
-            self._bounded_put(self._account_margin_queue, parsed)
-            for cb in self._account_margin_callbacks:
-                with contextlib.suppress(Exception):
-                    cb(parsed)
+        if isinstance(parsed, AccountSummaryUpdate):
+            self._dispatch_account_summary(parsed)
             return
 
         if isinstance(parsed, FundingRateUpdate):
@@ -1738,6 +1926,7 @@ class GodarkClient:
 
     @staticmethod
     def _is_terminal_place_update(update: OrderUpdate) -> bool:
+        """Book confirmation. ACK and unknown update types or statuses never confirm."""
         return update.update_type in {
             OrderUpdateType.OPEN,
             OrderUpdateType.REJECTED,
@@ -1749,6 +1938,7 @@ class GodarkClient:
             OrderStatus.REJECTED,
             OrderStatus.FILLED,
             OrderStatus.CANCELLED,
+            OrderStatus.TRIGGERED,
         }
 
     def _register_place_outcome_waiter(self) -> dict[str, Any]:
@@ -1817,8 +2007,14 @@ class GodarkClient:
     # Internals: reconnect & rekey
     # ------------------------------------------------------------------
 
+    def _backoff_delay(self, attempt: int) -> float:
+        """Full jitter in ``[0, min(cap, base * 2**attempt)]``."""
+        cap = min(self._backoff_base * (2**attempt), self._max_backoff)
+        return self._rng.uniform(0.0, cap)
+
     async def _handle_rekey(self, msg: dict) -> None:
         logger.info("Rekey required, re-negotiating HPKE session")
+        self._transport._reject_pending("rekey invalidated in-flight command")
         try:
             self._session.reset()
             self._pending_encrypted_by_nonce.clear()
@@ -1847,10 +2043,10 @@ class GodarkClient:
 
     async def _reconnect_loop(self) -> None:
         while self._auto_reconnect and not self._intentional_close:
-            delay = min(1.0 * (2**self._reconnect_attempts), self._max_backoff)
+            delay = max(self._backoff_delay(self._reconnect_attempts), self._retry_after_s)
             self._reconnect_attempts += 1
             logger.info("Reconnecting in %.1fs (attempt %d)", delay, self._reconnect_attempts)
-            await asyncio.sleep(delay)
+            await self._sleep(delay)
 
             try:
                 self._transport = EdgeTransport(_ws_url(self._base_url), self._transport_config)
@@ -1865,8 +2061,14 @@ class GodarkClient:
                         cb()
 
                 logger.info("Reconnected successfully")
+                self._retry_after_s = 0.0
                 return
+            except RateLimitError as exc:
+                ms = exc.retry_after_ms
+                self._retry_after_s = 0.0 if ms is None else ms / 1000.0
+                logger.warning("Reconnect login rate limited: %s", exc)
             except Exception as e:
+                self._retry_after_s = 0.0
                 logger.warning("Reconnect failed: %s", e)
 
     # ------------------------------------------------------------------
@@ -1915,28 +2117,11 @@ class GodarkClient:
         return InstrumentDecimals(price_decimals=8, quantity_decimals=8)
 
     async def _resolve_ws_login_token(self) -> str:
-        """Return the WebSocket login token (JWT for key triple, opaque for legacy)."""
-        if self._api_key_id is None:
-            if not self._auth_token:
-                raise AuthenticationError("missing login token")
-            return self._auth_token
+        """Return the legacy opaque WebSocket login token.
 
-        from ._rest_transport import RestTransport
-        from .rest_client import _ws_origin_to_http_rest
-
-        http = RestTransport(_ws_origin_to_http_rest(self._base_url))
-        try:
-            auth_data = await http.auth_token(
-                grant_type="client_credentials",
-                client_id=self._api_key_id,
-                client_secret=self._api_secret,
-                passphrase=self._passphrase,
-            )
-        finally:
-            await http.aclose()
-
-        token = auth_data.get("access_token")
-        if not isinstance(token, str) or not token:
-            raise AuthenticationError("auth/token response missing access_token")
-        self._auth_token = token
-        return token
+        Key-pair login does not use this path. ``connect()`` signs
+        ``GET /ws/v1`` instead.
+        """
+        if not self._auth_token:
+            raise AuthenticationError("missing login token")
+        return self._auth_token

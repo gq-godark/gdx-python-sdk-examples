@@ -44,6 +44,7 @@ class OrderStatus(str, Enum):
     FILLED = "FILLED"
     CANCELLED = "CANCELLED"
     REJECTED = "REJECTED"
+    TRIGGERED = "TRIGGERED"
 
 
 class OrderUpdateType(str, Enum):
@@ -55,6 +56,8 @@ class OrderUpdateType(str, Enum):
     MODIFIED = "MODIFIED"
     CANCEL_REJECTED = "CANCEL_REJECTED"
     MODIFY_REJECTED = "MODIFY_REJECTED"
+    #: Sequencer recorded the order; validation is pending and it is not on the book.
+    ACK = "ACK"
 
 
 class PositionUpdateType(str, Enum):
@@ -110,6 +113,7 @@ _ORDER_STATUS_FROM_PROTO: dict[int, OrderStatus] = {
     3: OrderStatus.FILLED,
     4: OrderStatus.CANCELLED,
     5: OrderStatus.REJECTED,
+    6: OrderStatus.TRIGGERED,
 }
 
 _ORDER_UPDATE_TYPE_FROM_PROTO: dict[int, OrderUpdateType] = {
@@ -121,7 +125,43 @@ _ORDER_UPDATE_TYPE_FROM_PROTO: dict[int, OrderUpdateType] = {
     6: OrderUpdateType.MODIFIED,
     7: OrderUpdateType.CANCEL_REJECTED,
     8: OrderUpdateType.MODIFY_REJECTED,
+    9: OrderUpdateType.ACK,
 }
+
+#: Statuses that end an order. A TRIGGERED stop parent is terminal; its child
+#: has its own venue id.
+TERMINAL_ORDER_STATUSES: frozenset[str] = frozenset(
+    {
+        OrderStatus.FILLED.value,
+        OrderStatus.CANCELLED.value,
+        OrderStatus.REJECTED.value,
+        OrderStatus.TRIGGERED.value,
+    }
+)
+
+#: Statuses of an order that can still rest or fill.
+LIVE_ORDER_STATUSES: frozenset[str] = frozenset(
+    {OrderStatus.NEW.value, OrderStatus.PARTIALLY_FILLED.value}
+)
+
+
+def _status_text(status: str | OrderStatus | None) -> str:
+    if status is None:
+        return ""
+    if isinstance(status, OrderStatus):
+        return status.value
+    return str(status).strip().upper()
+
+
+def is_terminal_order_status(status: str | OrderStatus | None) -> bool:
+    """True only for a known terminal status. Empty or unknown is not terminal."""
+    return _status_text(status) in TERMINAL_ORDER_STATUSES
+
+
+def is_live_order_status(status: str | OrderStatus | None) -> bool:
+    """True only for a known live status. Empty or unknown is never live."""
+    return _status_text(status) in LIVE_ORDER_STATUSES
+
 
 _POSITION_UPDATE_TYPE_FROM_PROTO: dict[int, PositionUpdateType] = {
     1: PositionUpdateType.SNAPSHOT,
@@ -190,6 +230,7 @@ _REQUEST_TYPE_TO_PROTO: dict[str, int] = {
     "update_margin_mode": 13,
     "get_positions": 14,
     "get_account": 15,
+    "get_order": 19,
     "cancel_all": 16,
     "close_all": 17,
     "reverse": 18,
@@ -202,8 +243,9 @@ _RESPONSE_MESSAGE_TYPE_TO_PROTO: dict[str, int] = {
     "open_orders_snapshot": 4,
     "positions_snapshot": 5,
     "balance_and_position": 6,
+    "account_summary_update": 7,
+    # Older edge names; same wire value as account_summary_update.
     "account_margin_update": 7,
-    # Devnet edge alias; same wire value as account_margin_update.
     "account_update": 7,
     "mass_quote_ack": 8,
     "batch_cancel_ack": 9,
@@ -214,6 +256,7 @@ _RESPONSE_MESSAGE_TYPE_TO_PROTO: dict[str, int] = {
     "close_all_ack": 14,
     "reverse_ack": 15,
     "tpsl_ack": 16,
+    "get_order": 17,
 }
 
 
@@ -229,12 +272,12 @@ def time_in_force_from_proto(value: int) -> TimeInForce:
     return _TIME_IN_FORCE_FROM_PROTO[value]
 
 
-def order_status_from_proto(value: int) -> OrderStatus:
-    return _ORDER_STATUS_FROM_PROTO[value]
+def order_status_from_proto(value: int) -> OrderStatus | None:
+    return _ORDER_STATUS_FROM_PROTO.get(value)
 
 
-def order_update_type_from_proto(value: int) -> OrderUpdateType:
-    return _ORDER_UPDATE_TYPE_FROM_PROTO[value]
+def order_update_type_from_proto(value: int) -> OrderUpdateType | None:
+    return _ORDER_UPDATE_TYPE_FROM_PROTO.get(value)
 
 
 def position_update_type_from_proto(value: int) -> PositionUpdateType:

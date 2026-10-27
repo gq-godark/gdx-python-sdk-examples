@@ -57,6 +57,16 @@ def load_dotenv() -> None:
             os.environ[key] = val
 
 
+def private_key_material() -> str:
+    """Ed25519 PKCS#8 PEM text, or a path to the PEM file."""
+    return get_first(
+        "GODARK_PRIVATE_KEY",
+        "GDX_PRIVATE_KEY",
+        "GODARK_PRIVATE_KEY_PATH",
+        "GDX_PRIVATE_KEY_PATH",
+    )
+
+
 def print_order_error(operation: str, err: Exception) -> None:
     """Pretty-print order rejections (symbolic ``error_code`` when available)."""
     if isinstance(err, OrderError):

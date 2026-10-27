@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import sys
 
-from dotenv import get_first, load_dotenv, print_order_error
+from dotenv import get_first, load_dotenv, print_order_error, private_key_material
 from godark import Environment, GodarkClient, GodarkRestClient, Side
 from trade_safety import (
     QTY,
@@ -35,35 +35,32 @@ async def main() -> int:
         default="https://api.godark-dex.com",
     )
     kid = get_first("GODARK_API_KEY_ID", "GDX_API_KEY_ID")
-    secret = get_first("GODARK_API_SECRET", "GDX_API_SECRET")
-    pp = get_first("GODARK_PASSPHRASE", "GDX_PASSPHRASE")
-    api_key = get_first("GODARK_API_KEY", "GDX_API_KEY")
+    private_key = private_key_material()
     identity_kwargs: dict = {}
     if account := get_first("GODARK_ACCOUNT", "GDX_ACCOUNT"):
         identity_kwargs["account"] = account
     elif deprecated_user_uuid := get_first("GODARK_USER_UUID", "GDX_USER_UUID"):
         # Compatibility only. New integrations should configure GODARK_ACCOUNT.
         identity_kwargs["user_uuid"] = deprecated_user_uuid
-    if kid and secret:
-        if not pp:
+    if kid and private_key:
+        if "account" not in identity_kwargs and "user_uuid" not in identity_kwargs:
             print(
-                "Set GODARK_PASSPHRASE (or GDX_PASSPHRASE) when using API key id + secret.",
+                "Set GODARK_ACCOUNT to the account the API key belongs to. "
+                "The edge does not return it. Local account: "
+                "4uQeVj5tqViQh7yWWGStvkEG1Zmhx6uasJtWCJziofM",
                 file=sys.stderr,
             )
             return 1
         client = GodarkRestClient(
             api_key_id=kid,
-            api_secret=secret,
-            passphrase=pp,
+            private_key=private_key,
             rest_base_url=rest,
             **identity_kwargs,
         )
-    elif api_key:
-        client = GodarkRestClient(api_key=api_key, rest_base_url=rest, **identity_kwargs)
     else:
         print(
-            "Missing credentials: set GODARK_API_KEY_ID, GODARK_API_SECRET and "
-            "GODARK_PASSPHRASE (or GODARK_API_KEY for localnet).",
+            "REST requires GODARK_API_KEY_ID, GODARK_PRIVATE_KEY (PEM) or "
+            "GODARK_PRIVATE_KEY_PATH, and GODARK_ACCOUNT.",
             file=sys.stderr,
         )
         return 1
@@ -74,14 +71,19 @@ async def main() -> int:
     code = 1
     try:
         async with client:
-            print(f"identity: account={client.account_str} scope={client.token_scope}")
+            print(f"identity: account={client.account_str}")
             _, positions = await read_book(client)
             baseline = position_fingerprint(positions)
             print("open_orders", len((await client.get_open_orders()).rows))
             print("positions", len(positions.rows))
             acct = await client.get_account()
-            if acct.summary:
-                print("account total_collateral=", acct.summary.total_collateral)
+            if acct.summary is None:
+                print("account summary: unknown (not computed yet)")
+            else:
+                print(
+                    f"account equity={acct.summary.equity} "
+                    f"available={acct.summary.available} as_of_tx={acct.as_of_tx}"
+                )
             try:
                 mark = await resolve_live_mark(client, position_rows=positions.rows)
                 buy_px = post_only_price(mark, Side.BUY, steps=1)
@@ -146,7 +148,7 @@ async def main() -> int:
 async def _flatten_if_needed(rest: GodarkRestClient, baseline: dict, mark: str) -> None:
     """Open a WebSocket session only to send a reduce-only flatten if size appeared."""
     try:
-        if not rest.bearer_token:
+        if not rest.authenticated:
             await rest.connect()
         _, positions = await read_book(rest)
     except Exception:
@@ -160,15 +162,10 @@ async def _flatten_if_needed(rest: GodarkRestClient, baseline: dict, mark: str) 
     if rest.account:
         ws_kwargs["account"] = rest.account
     kid = get_first("GODARK_API_KEY_ID", "GDX_API_KEY_ID")
-    secret = get_first("GODARK_API_SECRET", "GDX_API_SECRET")
-    pp = get_first("GODARK_PASSPHRASE", "GDX_PASSPHRASE")
-    if kid and secret and pp:
-        ws_kwargs.update(api_key_id=kid, api_secret=secret, passphrase=pp)
-    else:
-        api_key = get_first("GODARK_API_KEY", "GDX_API_KEY")
-        if not api_key:
-            return
-        ws_kwargs["api_key"] = api_key
+    private_key = private_key_material()
+    if not (kid and private_key):
+        return
+    ws_kwargs.update(api_key_id=kid, private_key=private_key)
     async with GodarkClient(**ws_kwargs) as ws:
         await ws.subscribe(["orders"])
         await flatten_positions(ws, rest, baseline, mark)

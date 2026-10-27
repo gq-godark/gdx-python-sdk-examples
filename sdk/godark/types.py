@@ -117,8 +117,10 @@ class OrderUpdate:
     account: str
     symbol_id: int
     side: Side
-    status: OrderStatus
-    update_type: OrderUpdateType
+    #: ``None`` when the wire status is unspecified or unknown to this SDK.
+    status: OrderStatus | None
+    #: ``None`` when the wire update type is unspecified or unknown to this SDK.
+    update_type: OrderUpdateType | None
     price: str
     quantity: str
     filled_qty: str
@@ -135,6 +137,14 @@ class OrderUpdate:
     leverage: int = 0
     #: Realized PnL on closing / terminal fills; omitted when absent on wire.
     realized_pnl: str | None = None
+    #: Volume-weighted average fill price as an exact decimal string.
+    #: Omitted when absent. Never replaced with the limit price.
+    avg_fill_price: str | None = None
+    #: Trading fee on fills as an exact decimal string. Negative values are
+    #: maker rebates. Omitted when absent on the wire.
+    trading_fee: str | None = None
+    #: Venue id of the child spawned when a stop parent becomes TRIGGERED.
+    triggered_order_id: str | None = None
 
     @property
     def user_uuid(self) -> str:
@@ -185,6 +195,8 @@ class PositionsSnapshot:
     source: PositionsSnapshotSource
     #: Echoed SubscribePositions correlation where present (protobuf bytes → uint128 big-endian).
     correlation_id: int | None = None
+    #: Same value as ``AccountSummaryUpdate.as_of_tx`` means the same state.
+    as_of_tx: int = 0
 
 
 @dataclass(frozen=True)
@@ -223,22 +235,30 @@ class MarginAlert:
 
 
 @dataclass(frozen=True)
-class AccountMarginSummary:
-    """Authoritative account-level margin summary (decimal string amounts)."""
+class AccountSummary:
+    """Account totals from the sequencer risk engine (decimal strings, 8dp)."""
 
-    total_collateral: str
+    cash_balance: str
+    unrealized_pnl: str
+    equity: str
     position_margin: str
-    reserved_order_margin: str
-    free_collateral: str
+    order_margin: str
+    initial_margin: str
+    maintenance_margin: str
+    available: str
+    withdrawable: str
+    pending_withdrawals: str
+    realized_pnl: str
 
 
 @dataclass(frozen=True)
-class AccountMarginUpdate:
-    """Encrypted account-margin snapshot / push."""
+class AccountSummaryUpdate:
+    """Encrypted account-summary snapshot / push."""
 
     account: str
     server_timestamp: int
-    summary: AccountMarginSummary | None = None
+    summary: AccountSummary | None = None
+    as_of_tx: int = 0
 
 
 @dataclass(frozen=True)
@@ -304,6 +324,43 @@ class LeverageSettings:
     settings: tuple[LeverageSetting, ...]
     account: str = ""
     server_timestamp: int = 0
+
+
+@dataclass(frozen=True)
+class OrderRow:
+    """Private order from decrypted ``GetOrderReply.order``."""
+
+    order_id: str
+    symbol_id: int
+    side: str
+    order_type: str
+    status: str
+    price: str
+    quantity: str
+    filled_qty: str
+    remaining_qty: str
+    time_in_force: str = ""
+    leverage: int = 0
+    timestamp: int = 0
+    correlation_id: int = 0
+    expiry_time: int | None = None
+    reduce_only: bool = False
+    post_only: bool = False
+    take_profit: str | None = None
+    stop_loss: str | None = None
+    tpsl_status: str | None = None
+    close_reason: str | None = None
+    peg_offset_bps: int | None = None
+    trigger_price: str | None = None
+    avg_fill_price: str | None = None
+    cancel_reason: str | None = None
+    reject_reason_code: int | None = None
+    realized_pnl: str | None = None
+    trading_fee: str | None = None
+    terminal_timestamp: int | None = None
+    client_order_id: str | None = None
+    #: Venue id of the child spawned when this stop parent became TRIGGERED.
+    triggered_order_id: str | None = None
 
 
 @dataclass(frozen=True)
