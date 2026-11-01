@@ -103,7 +103,8 @@ def _parse_snapshot_variant(
         msg = sequencer_pb2.PositionsSnapshot()
         msg.ParseFromString(payload)
         return "positions_snapshot", parse_positions_snapshot_proto(msg)
-    if variant == "account_summary_update":
+    # Core names type 7 "account_update" on the wire.
+    if variant in ("account_summary_update", "account_update"):
         msg = sequencer_pb2.AccountSummaryUpdate()
         msg.ParseFromString(payload)
         return "account_summary_update", parse_account_summary_update_proto(msg)
@@ -1337,7 +1338,7 @@ def parse_sequencer_to_edge_message(data: bytes, message_type: str | None = None
         msg = sequencer_pb2.LeverageSettings()
         msg.ParseFromString(data)
         return parse_leverage_settings_proto(msg)
-    if mt == "account_summary_update":
+    if mt in ("account_summary_update", "account_update"):
         msg = sequencer_pb2.AccountSummaryUpdate()
         msg.ParseFromString(data)
         return parse_account_summary_update_proto(msg)

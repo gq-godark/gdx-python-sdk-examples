@@ -452,7 +452,7 @@ class GodarkRestClient:
             _proto.build_get_account_proto,
             "/api/v1/account",
         )
-        if variant not in ("account_summary_update", "account_update"):
+        if variant != "account_summary_update":
             raise OrderError(f"expected account_summary_update, got {variant}")
         return parsed
 
