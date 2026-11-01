@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import Enum
 
-from .enums import CancelReason, OrderStatus, OrderUpdateType, PositionUpdateType, Side
+from .enums import CancelReason, OrderStatus, OrderUpdateType, Side
 
 
 @dataclass(frozen=True)
@@ -147,25 +147,27 @@ class OrderUpdate:
     #: Venue id of the child spawned when a stop parent becomes TRIGGERED.
     triggered_order_id: str | None = None
 
-    @property
-    def user_uuid(self) -> str:
-        """Deprecated compatibility alias for :attr:`account`."""
-        return self.account
-
 
 @dataclass(frozen=True)
-class PositionUpdate:
+class TpslUpdate:
+    """TP/SL lifecycle push (``tpsl_update``) on the ``orders`` channel.
+
+    ``status`` is PENDING, ACTIVE, TRIGGERED or CANCELLED. ``fired_leg`` names
+    the leg (TAKE_PROFIT or STOP_LOSS) that caused a TRIGGERED close. ``kind``
+    is ORDER (parent fill quantity) or POSITION (live size). An unknown wire
+    value is ``None``.
+    """
+
+    parent_order_id: str
     account: str
     symbol_id: int
-    side: Side | None
-    update_type: PositionUpdateType
-    size: str
-    entry_price: str
-    previous_size: str
-    fill_price: str
-    fill_qty: str
-    correlation_id: int = 0
-    timestamp: int = 0
+    position_side: Side | None
+    take_profit: str | None
+    stop_loss: str | None
+    status: str | None
+    fired_leg: str | None
+    kind: str | None
+    timestamp: int
 
 
 class PositionsSnapshotSource(str, Enum):

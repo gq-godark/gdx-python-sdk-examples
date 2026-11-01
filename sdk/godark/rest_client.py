@@ -342,7 +342,7 @@ class GodarkRestClient:
         request_type: str,
         symbol_id: int,
         plaintext: bytes,
-        correlation_id: bytes = b"",
+        correlation_id: bytes,
     ) -> OrderAck:
         return await self._send_encrypted(request_type, symbol_id, plaintext, correlation_id)
 
@@ -351,15 +351,13 @@ class GodarkRestClient:
             if sealed is None:
                 raise EncryptionError("encrypted REST ack requires one-shot HPKE session")
             return self._decrypt_rest_ack(raw, sealed)
-        if not raw.get("success", True):
-            raise OrderError(
-                raw.get("error", "order rejected"),
-                error_code=raw.get("error_code"),
-            )
-        return OrderAck(
-            order_id=str(raw.get("order_id", "")),
-            success=True,
-            sequence=str(raw.get("sequence", "")),
+        # Only a sealed ack confirms a command. A cleartext reply is a refusal.
+        code = raw.get("error_code")
+        if raw.get("success") is True and (code is None or str(code).strip() in ("", "0")):
+            raise OrderError("cleartext success ack refused: only a sealed ack confirms a command")
+        raise make_order_error_from_json(
+            raw.get("error") or raw.get("reject_text") or "order rejected",
+            str(code) if code is not None else None,
         )
 
     def _decrypt_rest_plaintext(self, msg: dict[str, Any], sealed: SealedSession) -> bytes:
@@ -403,25 +401,10 @@ class GodarkRestClient:
     def _decrypt_rest_node_response(
         self, msg: dict[str, Any], sealed: SealedSession
     ) -> tuple[str, Any]:
-        ct_b64 = msg.get("encrypted_body", "")
-        ct = base64.b64decode(ct_b64)
-        nonce = int(msg.get("nonce", 0))
-        message_type = str(msg.get("message_type", "ack"))
-        fencing_epoch = int(msg.get("fencing_epoch", 0))
-        aad = _proto.build_response_header_aad(
-            account=self._account_bytes(),
-            message_type_str=message_type,
-            body_length=len(ct),
-            nonce=nonce,
-            fencing_epoch=fencing_epoch,
-            correlation_id=_proto.response_correlation_id_bytes(msg.get("correlation_id")),
-            session_seq=int(msg.get("session_seq") or 0),
+        plaintext = self._decrypt_rest_plaintext(msg, sealed)
+        return _proto.parse_node_response_snapshot(
+            plaintext, message_type=str(msg.get("message_type", "ack"))
         )
-        try:
-            plaintext = sealed.open_s2c(nonce_from_u64(nonce), aad, ct)
-        except Exception as e:
-            raise EncryptionError(f"Failed to decrypt REST reply: {e}") from e
-        return _proto.parse_node_response_snapshot(plaintext, message_type=message_type)
 
     async def _snapshot_rpc(
         self,
@@ -661,8 +644,9 @@ class GodarkRestClient:
         timeout_sec: float = 120.0,
         poll_interval_sec: float = 0.25,
     ) -> OrderRow:
-        deadline = asyncio.get_event_loop().time() + timeout_sec
-        while asyncio.get_event_loop().time() < deadline:
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout_sec
+        while loop.time() < deadline:
             row = await self.get_order(order_id)
             if is_terminal_order_status(row.status):
                 return row

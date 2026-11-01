@@ -141,15 +141,7 @@ def _normalize_inbound_message(msg: dict[str, Any]) -> dict[str, Any]:
             return {"type": "error", "message": err_text or "logout failed"}
         return {"type": "ack", "success": True}
 
-    if op in (
-        "order.place",
-        "order.cancel",
-        "order.modify",
-        "order.encrypted",
-        "order.mass_quote",
-        "order.batch_cancel",
-        "order.batch_modify",
-    ):
+    if op == "order.encrypted":
         wire_id = msg.get("id")
         if code != 0:
             err: dict[str, Any] = {
@@ -181,9 +173,10 @@ def _normalize_inbound_message(msg: dict[str, Any]) -> dict[str, Any]:
                 "conn_id": data.get("conn_id"),
                 "wire_id": wire_id,
             }
+        # A cleartext reply only ever refuses a command; a missing flag is not a success.
         return {
             "type": "ack",
-            "success": data.get("success", True),
+            "success": data.get("success") is True,
             "order_id": data.get("order_id"),
             "sequence": data.get("sequence"),
             "error": data.get("error"),
@@ -290,19 +283,14 @@ class EdgeTransport:
 
         # Command waiters.
         #
-        # Correlation-keyed commands (encrypted trading ops) may be in flight
-        # concurrently: each registers a future under its correlation id and
-        # awaits it *without* holding a global lock, so throughput is bounded by
-        # the server round-trip rather than one-command-at-a-time. Commands with
-        # no correlation id (e.g. HPKE setup) fall back to the single
-        # ``_cmd_future`` slot and are serialized via ``_cmd_lock``.
+        # Encrypted trading commands may be in flight concurrently: each
+        # registers a future under its correlation id and awaits it without
+        # holding a lock. ``logout`` has no correlation id and uses the single
+        # ``_cmd_future`` slot, serialized via ``_cmd_lock``.
         self._cmd_future: asyncio.Future | None = None
-        # Concurrent command waiters, keyed by header correlation id and by
-        # wire id. Business rejects come back as a top-level error that carries
-        # only the wire id (no correlation id), so both keys map to the same
-        # future to guarantee the response finds its waiter.
+        # Concurrent command waiters, keyed by header correlation id. The edge
+        # echoes that id on a refusal once it has read the header.
         self._pending_by_correlation: dict[str, asyncio.Future] = {}
-        self._pending_by_wire_id: dict[str, asyncio.Future] = {}
         self._cmd_lock = asyncio.Lock()
         # Every frame (commands, heartbeats, pong replies) goes through this
         # lock so writes never interleave on the socket.
@@ -451,104 +439,13 @@ class EdgeTransport:
             await self._signal_disconnected()
             raise
 
-    @staticmethod
-    def _command_correlation_id(payload: dict) -> str:
-        """Return the normalized correlation id carried by an outbound command.
+    async def send_command(self, payload: dict) -> dict:
+        """Send a command with no correlation id (``logout``) and await its reply.
 
-        Encrypted trading ops stamp a 16-byte correlation id (hex) into the
-        header. Returns "" when the payload has no correlation id (e.g. the
-        HPKE setup), which selects the serialized single-slot path.
-        """
-        header: Any = None
-        args = payload.get("args")
-        if isinstance(args, dict):
-            header = args.get("header")
-        if header is None:
-            data = payload.get("data")
-            if isinstance(data, dict):
-                header = data.get("header")
-        if isinstance(header, dict):
-            corr = header.get("correlation_id")
-            if isinstance(corr, str) and corr:
-                return corr.lower()
-        return ""
-
-    async def send_command(
-        self,
-        payload: dict | None = None,
-        *,
-        prepare: Callable[[], dict] | None = None,
-    ) -> dict:
-        """
-        Send a command and wait for its ack/error response.
-
-        Either ``payload`` (a ready frame) or ``prepare`` (a callable that
-        builds and returns the frame while the send lock is held) must be
-        given. ``prepare`` lets callers keep nonce assignment / encryption
-        atomic with the send so concurrent commands still hit the wire in
-        nonce order.
-
-        Commands carrying a correlation id (encrypted trading ops) may be in
-        flight concurrently: the response is matched back by correlation id, so
-        the send lock is released as soon as the frame is on the wire. Commands
-        without a correlation id use the single ``_cmd_future`` slot and are
-        serialized so their unkeyed responses cannot be confused.
+        Uncorrelated replies share one slot, so these commands are serialized.
         """
         loop = asyncio.get_running_loop()
-
-        # Fast path: correlation id is knowable up front (payload given).
-        # When ``prepare`` builds the frame under the lock we discover the
-        # correlation id after building it.
-        if payload is not None and prepare is None:
-            corr = self._command_correlation_id(payload)
-            if not corr:
-                return await self._send_serialized(payload, loop)
-
-        fut = loop.create_future()
-        corr = ""
-        wire_id = ""
-        async with self._cmd_lock:
-            if not self._ws:
-                raise RuntimeError("Not connected")
-            frame = prepare() if prepare is not None else payload
-            assert frame is not None
-            corr = self._command_correlation_id(frame)
-            wire_id = frame.get("id") if isinstance(frame.get("id"), str) else ""
-            if not corr:
-                # No correlation id even after prepare(): fall back to the
-                # serialized single slot, still under the same lock.
-                self._cmd_future = fut
-                try:
-                    await self.send_json(frame)
-                except Exception:
-                    self._cmd_future = None
-                    raise
-            else:
-                existing = self._pending_by_correlation.get(corr)
-                if existing is not None and not existing.done():
-                    existing.set_exception(RuntimeError("superseded by duplicate correlation id"))
-                self._pending_by_correlation[corr] = fut
-                if wire_id:
-                    self._pending_by_wire_id[wire_id] = fut
-                try:
-                    await self.send_json(frame)
-                except Exception:
-                    self._pending_by_correlation.pop(corr, None)
-                    if wire_id:
-                        self._pending_by_wire_id.pop(wire_id, None)
-                    raise
-
-        try:
-            return await asyncio.wait_for(fut, timeout=self._command_timeout)
-        except asyncio.TimeoutError:
-            raise GdxTimeoutError(f"Command timed out after {self._command_timeout:.0f}s") from None
-        finally:
-            if corr:
-                self._pending_by_correlation.pop(corr, None)
-                if wire_id:
-                    self._pending_by_wire_id.pop(wire_id, None)
-            elif self._cmd_future is fut:
-                self._cmd_future = None
+        return await self._send_serialized(payload, loop)
 
     async def send_hpke_setup(self, frame: bytes) -> dict:
         """Send an HPKE setup binary frame and await the setup reply."""
@@ -568,40 +465,38 @@ class EdgeTransport:
         self,
         *,
         prepare: Callable[[], bytes],
-        correlation_id: str = "",
+        correlation_id: str,
     ) -> dict:
-        """Send a binary trading command and wait for its encrypted_push ack."""
+        """Send a binary trading command and wait for the reply with its correlation id.
+
+        ``prepare`` builds the frame under the send lock, so nonce assignment and
+        encryption stay atomic with the send. The waiter is keyed by correlation
+        id, so commands may be in flight concurrently.
+        """
+        if not correlation_id:
+            raise ValueError("a binary trading command needs a correlation id")
         loop = asyncio.get_running_loop()
         fut = loop.create_future()
-        corr = correlation_id.lower() if correlation_id else ""
+        corr = correlation_id.lower()
         async with self._cmd_lock:
             if not self._ws:
                 raise RuntimeError("Not connected")
             frame = prepare()
-            if corr:
-                existing = self._pending_by_correlation.get(corr)
-                if existing is not None and not existing.done():
-                    existing.set_exception(RuntimeError("superseded by duplicate correlation id"))
-                self._pending_by_correlation[corr] = fut
-            else:
-                self._cmd_future = fut
+            existing = self._pending_by_correlation.get(corr)
+            if existing is not None and not existing.done():
+                existing.set_exception(RuntimeError("superseded by duplicate correlation id"))
+            self._pending_by_correlation[corr] = fut
             try:
                 await self.send_binary(frame)
             except Exception:
-                if corr:
-                    self._pending_by_correlation.pop(corr, None)
-                elif self._cmd_future is fut:
-                    self._cmd_future = None
+                self._pending_by_correlation.pop(corr, None)
                 raise
         try:
             return await asyncio.wait_for(fut, timeout=self._command_timeout)
         except asyncio.TimeoutError:
             raise GdxTimeoutError(f"Command timed out after {self._command_timeout:.0f}s") from None
         finally:
-            if corr:
-                self._pending_by_correlation.pop(corr, None)
-            elif self._cmd_future is fut:
-                self._cmd_future = None
+            self._pending_by_correlation.pop(corr, None)
 
     async def _send_serialized(self, payload: dict, loop: asyncio.AbstractEventLoop) -> dict:
         async with self._cmd_lock:
@@ -705,47 +600,24 @@ class EdgeTransport:
     def resolve_command(self, result: dict) -> bool:
         """Resolve the pending command future with the given result.
 
-        When the result carries a correlation id it is matched back to the
-        specific concurrent waiter registered by ``send_command``; otherwise it
-        falls back to the single ``_cmd_future`` slot. Returns True if a
-        pending future was resolved. Used by GodarkClient to route encrypted
-        ack pushes back to the awaiting ``send_command`` call.
+        A result with a correlation id goes to the waiter registered by
+        ``send_binary_command``; otherwise to the single ``_cmd_future`` slot.
+        Returns True if a pending future was resolved.
         """
-        # Prefer the header correlation id; fall back to the wire id (business
-        # rejects arrive as a top-level error carrying only the wire id).
         corr = self._normalize_correlation_key(result.get("correlation_id"))
-        wire_id = result.get("wire_id")
-        wire_id = wire_id if isinstance(wire_id, str) and wire_id else ""
-
-        fut: asyncio.Future | None = None
         if corr:
-            fut = self._pending_by_correlation.get(corr)
-        if fut is None and wire_id:
-            fut = self._pending_by_wire_id.get(wire_id)
-        if fut is not None:
-            self._forget_waiter(fut)
-            if not fut.done():
+            fut = self._pending_by_correlation.pop(corr, None)
+            if fut is not None and not fut.done():
                 fut.set_result(result)
                 return True
+            # A late reply after a timeout must not complete another waiter.
             return False
-
-        # An unmatched keyed reply (e.g. a late ack after a timeout) must not
-        # complete an unrelated waiter.
-        if corr or wire_id:
+        if result.get("wire_id"):
             return False
         if self._cmd_future and not self._cmd_future.done():
             self._cmd_future.set_result(result)
             return True
         return False
-
-    def _forget_waiter(self, fut: asyncio.Future) -> None:
-        """Drop a future from both correlation and wire-id waiter maps."""
-        for key, val in list(self._pending_by_correlation.items()):
-            if val is fut:
-                self._pending_by_correlation.pop(key, None)
-        for key, val in list(self._pending_by_wire_id.items()):
-            if val is fut:
-                self._pending_by_wire_id.pop(key, None)
 
     def _reject_pending(self, reason: str) -> None:
         """Reject any pending command/subscription futures."""
@@ -754,12 +626,9 @@ class EdgeTransport:
             if fut is not None and not fut.done():
                 fut.set_exception(ConnectionError(reason))
 
-        for fut in list(self._pending_by_correlation.values()) + list(
-            self._pending_by_wire_id.values()
-        ):
+        for fut in list(self._pending_by_correlation.values()):
             _fail(fut)
         self._pending_by_correlation.clear()
-        self._pending_by_wire_id.clear()
         _fail(self._cmd_future)
         self._cmd_future = None
         _fail(self._hpke_setup_future)
@@ -854,7 +723,8 @@ class EdgeTransport:
             return
 
         if msg_type == "hpke_setup_reply":
-            self.resolve_command(msg)
+            if self._hpke_setup_future and not self._hpke_setup_future.done():
+                self._hpke_setup_future.set_result(msg)
             return
 
         # Subscription acks (event-tagged, not type-tagged)
@@ -866,7 +736,7 @@ class EdgeTransport:
             return
 
         # An error that names its request goes to that request.
-        if msg_type == "error" and (msg.get("correlation_id") or msg.get("wire_id")):
+        if msg_type == "error" and msg.get("correlation_id"):
             self.resolve_command(msg)
             return
 

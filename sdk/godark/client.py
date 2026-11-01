@@ -33,7 +33,6 @@ from .enums import (
     OrderStatus,
     OrderType,
     OrderUpdateType,
-    PositionUpdateType,
     Side,
     TimeInForce,
     header_symbol_for,
@@ -74,9 +73,9 @@ from .types import (
     OrderUpdate,
     PlaceOrderOptions,
     PositionsSnapshot,
-    PositionUpdate,
     SystemHealthUpdate,
     TpslAck,
+    TpslUpdate,
     UnknownSequencerPush,
 )
 from .ws_admit_error_code import find_ws_admit
@@ -108,19 +107,22 @@ def _unknown_place_business_error(exc: BaseException) -> bool:
     return (exc.error_code or "").strip().upper() == "SYSTEM_UNAVAILABLE"
 
 
-def _cleartext_ack_rejected(msg: dict) -> bool:
-    """A cleartext ack is a reject when success is false or the code is not zero."""
-    if not msg.get("success"):
-        return True
+def _raise_cleartext_ack(msg: dict) -> None:
+    """Raise for a cleartext ack. Only a sealed ack confirms a command.
+
+    The edge sends a cleartext ack only to refuse a request it could not
+    deliver. A cleartext success is not from the sequencer, so it is refused.
+    """
     raw_code = msg.get("error_code")
-    if raw_code is None:
-        return False
-    return str(raw_code).strip() not in ("", "0")
+    has_code = raw_code is not None and str(raw_code).strip() not in ("", "0")
+    if msg.get("success") is True and not has_code:
+        raise OrderError("cleartext success ack refused: only a sealed ack confirms a command")
+    raise make_order_error_from_json(
+        msg.get("reject_text") or msg.get("msg") or msg.get("error") or msg.get("message"),
+        str(raw_code) if raw_code is not None else None,
+    )
 
 
-# Encrypted command request_type -> the ack message_type it resolves on. Batched
-# commands get their own ack type so an async order "ack" pushed mid-flight does
-# not resolve them early; everything else falls back to the generic "ack".
 def _call_user_callback(cb: Callable[..., Any], *args: Any) -> None:
     """Run a user callback. Its exception is logged and does not stop dispatch."""
     try:
@@ -152,6 +154,9 @@ def _raise_error_frame(msg: dict) -> None:
     )
 
 
+# Encrypted command request_type -> the ack message_type it resolves on. Batched
+# commands get their own ack type so an async order "ack" pushed mid-flight does
+# not resolve them early; everything else falls back to the generic "ack".
 _INFLIGHT_ACK_TYPE = {
     "mass_quote": "mass_quote_ack",
     "batch_cancel": "batch_cancel_ack",
@@ -338,6 +343,18 @@ def venue_order_id(value: object, *, call: str = "cancel_order(order_id, symbol)
     return int(text)
 
 
+def tpsl_order_id(value: object, *, call: str) -> int:
+    """Like :func:`venue_order_id`, but ``0`` (the open position) is allowed."""
+    if isinstance(value, bool) or not isinstance(value, str | int):
+        raise TypeError(
+            f"order_id must be a decimal string or int, got {type(value).__name__}; call {call}"
+        )
+    text = str(value).strip()
+    if not text.isdigit():
+        raise ValueError(f"order_id must be a decimal venue id or 0, got {value!r}")
+    return int(text)
+
+
 class GodarkClient:
     """
     Async trading client for the GoDark DEX.
@@ -464,18 +481,12 @@ class GodarkClient:
         self._login_session_id: str | None = None
         self._token_expires_at: str | None = None
         self._connected = False
-        # The ack message_type the currently in-flight encrypted command waits
-        # for (set by _send_encrypted_command); guards batch acks from being
-        # resolved early by an unrelated async "ack" push.
-        self._inflight_response_type: str | None = None
         # Per-correlation expected ack type for concurrent in-flight commands.
         self._expected_ack_by_correlation: dict[str, str] = {}
 
         self._desired_channels: set[str] = set()
         self._order_queue: asyncio.Queue[OrderUpdate] = asyncio.Queue(maxsize=stream_buffer_size)
-        self._position_queue: asyncio.Queue[PositionUpdate] = asyncio.Queue(
-            maxsize=stream_buffer_size
-        )
+        self._tpsl_queue: asyncio.Queue[TpslUpdate] = asyncio.Queue(maxsize=stream_buffer_size)
         self._positions_snapshot_queue: asyncio.Queue[PositionsSnapshot] = asyncio.Queue(
             maxsize=stream_buffer_size
         )
@@ -504,7 +515,7 @@ class GodarkClient:
             maxsize=stream_buffer_size
         )
         self._order_callbacks: list[Callable[[OrderUpdate], None]] = []
-        self._position_callbacks: list[Callable[[PositionUpdate], None]] = []
+        self._tpsl_callbacks: list[Callable[[TpslUpdate], None]] = []
         self._positions_snapshot_callbacks: list[Callable[[PositionsSnapshot], None]] = []
         self._system_health_callbacks: list[Callable[[SystemHealthUpdate], None]] = []
         self._balance_callbacks: list[Callable[[BalanceUpdate], None]] = []
@@ -889,8 +900,7 @@ class GodarkClient:
     async def update_leverage(self, symbol: str, leverage: int) -> OrderAck:
         """Set per-symbol account leverage over encrypted WebSocket (HPKE).
 
-        Place and mass-quote inherit this setting server-side. Uses the legacy
-        ``encrypted_order`` binary frame (docs-wire has no ``update_leverage`` op).
+        Place and mass-quote inherit this setting server-side.
         """
         self._ensure_ready()
         symbol_id = self._resolve_symbol(symbol)
@@ -964,7 +974,7 @@ class GodarkClient:
         """Amend / attach TP-SL on a resting order or open position."""
         self._ensure_ready()
         symbol_id = self._resolve_symbol(symbol)
-        oid = int(order_id)
+        oid = tpsl_order_id(order_id, call="amend_tpsl(symbol, order_id, ...)")
         if oid == 0 and position_side is None:
             raise ValueError("position_side is required when order_id is 0")
         corr_id = _new_correlation_id()
@@ -992,7 +1002,7 @@ class GodarkClient:
         """Cancel TP/SL without cancelling the parent entry or flattening the position."""
         self._ensure_ready()
         symbol_id = self._resolve_symbol(symbol)
-        oid = int(order_id)
+        oid = tpsl_order_id(order_id, call="cancel_tpsl(symbol, order_id, ...)")
         if oid == 0 and position_side is None:
             raise ValueError("position_side is required when order_id is 0")
         corr_id = _new_correlation_id()
@@ -1137,9 +1147,9 @@ class GodarkClient:
         async for u in self._queue_iter(self._order_queue):
             yield u
 
-    async def position_updates(self) -> AsyncIterator[PositionUpdate]:
-        """Async iterator yielding position updates as they arrive."""
-        async for u in self._queue_iter(self._position_queue):
+    async def tpsl_updates(self) -> AsyncIterator[TpslUpdate]:
+        """Async iterator yielding TP/SL lifecycle updates (``orders`` channel)."""
+        async for u in self._queue_iter(self._tpsl_queue):
             yield u
 
     async def leverage_settings_updates(self) -> AsyncIterator[LeverageSettings]:
@@ -1159,9 +1169,9 @@ class GodarkClient:
         """Register a callback for order updates."""
         self._order_callbacks.append(callback)
 
-    def on_position_update(self, callback: Callable[[PositionUpdate], None]) -> None:
-        """Register a callback for position updates."""
-        self._position_callbacks.append(callback)
+    def on_tpsl_update(self, callback: Callable[[TpslUpdate], None]) -> None:
+        """Register for TP/SL lifecycle updates (armed, triggered, cancelled)."""
+        self._tpsl_callbacks.append(callback)
 
     def on_positions_snapshot(self, callback: Callable[[PositionsSnapshot], None]) -> None:
         """Register for full positions batches (initial / periodic / event)."""
@@ -1322,7 +1332,7 @@ class GodarkClient:
         request_type: str,
         symbol_id: int,
         plaintext: bytes,
-        correlation_id: bytes = b"",
+        correlation_id: bytes,
     ) -> OrderAck:
         """
         Encrypt and send one trading command, awaiting its ack.
@@ -1342,7 +1352,7 @@ class GodarkClient:
         request_type: str,
         symbol_id: int | None,
         plaintext: bytes,
-        correlation_id: bytes = b"",
+        correlation_id: bytes,
     ) -> dict:
         """Encrypt one edge command and await its raw transport response.
 
@@ -1350,10 +1360,12 @@ class GodarkClient:
         account lane (see :func:`godark.enums.header_symbol_for`). The
         serialized header is the AES-GCM AAD.
         """
+        if len(correlation_id) != 16:
+            raise ValueError("an encrypted command needs a 16-byte correlation id")
         header_symbol = header_symbol_for(request_type, symbol_id)
         account = self._account_bytes()
         body_length = CryptoSession.body_length_for_plaintext(len(plaintext))
-        corr_id_str = correlation_id.hex() if len(correlation_id) == 16 else ""
+        corr_id_str = correlation_id.hex()
         expected_ack = _INFLIGHT_ACK_TYPE.get(request_type, "ack")
 
         # Encryption assigns and advances the session send-nonce, so it must be
@@ -1379,23 +1391,16 @@ class GodarkClient:
                 raise EncryptionError("send nonce moved between header and encrypt")
             return encode_encrypted_order(encrypted_order_request(header, ciphertext))
 
-        # Record the ack type this command expects, keyed by correlation id so
-        # concurrent commands don't clobber one another. Falls back to the
-        # single-slot field when no correlation id is present (legacy path).
-        if corr_id_str:
-            self._expected_ack_by_correlation[corr_id_str.lower()] = expected_ack
-        else:
-            self._inflight_response_type = expected_ack
+        # The ack type this command expects, keyed by correlation id so
+        # concurrent commands do not clobber one another.
+        self._expected_ack_by_correlation[corr_id_str] = expected_ack
         try:
             return await self._transport.send_binary_command(
                 prepare=_prepare,
                 correlation_id=corr_id_str,
             )
         finally:
-            if corr_id_str:
-                self._expected_ack_by_correlation.pop(corr_id_str.lower(), None)
-            else:
-                self._inflight_response_type = None
+            self._expected_ack_by_correlation.pop(corr_id_str, None)
 
     def _parse_order_response(self, msg: dict) -> OrderAck:
         msg_type = msg.get("type")
@@ -1404,20 +1409,7 @@ class GodarkClient:
             _raise_error_frame(msg)
 
         if msg_type == "ack":
-            if _cleartext_ack_rejected(msg):
-                raw_code = msg.get("error_code")
-                raise make_order_error_from_json(
-                    msg.get("reject_text")
-                    or msg.get("msg")
-                    or msg.get("error")
-                    or msg.get("message"),
-                    str(raw_code) if raw_code is not None else None,
-                )
-            return OrderAck(
-                order_id=str(msg.get("order_id", "")),
-                success=True,
-                sequence=str(msg.get("sequence", "")),
-            )
+            _raise_cleartext_ack(msg)
 
         if msg_type == "encrypted_push":
             return self._decrypt_ack_push(msg)
@@ -1676,9 +1668,7 @@ class GodarkClient:
         key = EdgeTransport._normalize_correlation_key(msg.get("correlation_id"))
         expected = self._expected_ack_by_correlation.get(key) if key else None
         if expected is None:
-            expected = self._inflight_response_type
-        if expected is None:
-            return message_type == "ack"
+            return False
         return self._ack_type_matches_expected(message_type, expected)
 
     def _dispatch_encrypted_push_in_order(self, msg: dict) -> None:
@@ -1757,9 +1747,9 @@ class GodarkClient:
                 _call_user_callback(cb, parsed)
             return
 
-        if isinstance(parsed, PositionUpdate):
-            self._bounded_put(self._position_queue, parsed)
-            for cb in self._position_callbacks:
+        if isinstance(parsed, TpslUpdate):
+            self._bounded_put(self._tpsl_queue, parsed)
+            for cb in self._tpsl_callbacks:
                 _call_user_callback(cb, parsed)
             return
 
@@ -1767,7 +1757,6 @@ class GodarkClient:
             self._bounded_put(self._positions_snapshot_queue, parsed)
             for cb in self._positions_snapshot_callbacks:
                 _call_user_callback(cb, parsed)
-            self._emit_position_rows_as_updates(parsed)
             return
 
         if isinstance(parsed, SystemHealthUpdate):
@@ -1800,25 +1789,6 @@ class GodarkClient:
                 "Ignoring sequencer push with unknown or empty inner (oneof=%r)",
                 parsed.oneof_field,
             )
-
-    def _emit_position_rows_as_updates(self, snapshot: PositionsSnapshot) -> None:
-        """The live edge sends positions as a snapshot, not ``position_update``."""
-        for row in snapshot.rows:
-            update = PositionUpdate(
-                account=snapshot.account,
-                symbol_id=row.symbol_id,
-                side=row.side,
-                update_type=PositionUpdateType.SNAPSHOT,
-                size=row.size,
-                entry_price=row.entry_price,
-                previous_size="0",
-                fill_price=row.mark_price or "0",
-                fill_qty="0",
-                timestamp=snapshot.server_timestamp,
-            )
-            self._bounded_put(self._position_queue, update)
-            for cb in self._position_callbacks:
-                _call_user_callback(cb, update)
 
     def _dispatch_open_orders_snapshot(self, snap: OpenOrdersSnapshot) -> None:
         self._bounded_put(self._open_orders_snapshot_queue, snap)
@@ -1919,6 +1889,9 @@ class GodarkClient:
         try:
             self._session.reset()
             await self._setup_hpke_session()
+            # A resubscribe is the snapshot refresh after the sequencer moved.
+            if self._desired_channels:
+                await self._transport.send_subscribe(list(self._desired_channels))
         except Exception as e:
             if isinstance(e, SessionError):
                 err: SessionError = e

@@ -34,9 +34,7 @@ from .enums import (  # noqa: E402
     Side,
     header_symbol_for,
 )
-
-# Offline-safe defaults when callers omit instrument scale (unit tests).
-_DEFAULT_SCALE = InstrumentDecimals(price_decimals=8, quantity_decimals=8)
+from .order_error_code import make_order_error_from_json  # noqa: E402
 from .types import (  # noqa: E402
     AccountSummary,
     AccountSummaryUpdate,
@@ -53,8 +51,8 @@ from .types import (  # noqa: E402
     PositionRow,
     PositionsSnapshot,
     PositionsSnapshotSource,
-    PositionUpdate,
     SystemHealthUpdate,
+    TpslUpdate,
     UnknownSequencerPush,
 )
 
@@ -94,11 +92,6 @@ def response_correlation_id_bytes(value: Any) -> bytes:
         return b""
 
 
-def _resolve_rest_payload(data: bytes, expected: str | None = None) -> tuple[str, bytes]:
-    """Return ``(variant, payload)``. The cleartext ``message_type`` names the body."""
-    return (expected or "ack"), data
-
-
 def _parse_snapshot_variant(
     variant: str, payload: bytes, *, full_data: bytes | None = None
 ) -> tuple[str, Any]:
@@ -110,7 +103,7 @@ def _parse_snapshot_variant(
         msg = sequencer_pb2.PositionsSnapshot()
         msg.ParseFromString(payload)
         return "positions_snapshot", parse_positions_snapshot_proto(msg)
-    if variant in ("account_summary_update", "account_margin_update", "account_update"):
+    if variant == "account_summary_update":
         msg = sequencer_pb2.AccountSummaryUpdate()
         msg.ParseFromString(payload)
         return "account_summary_update", parse_account_summary_update_proto(msg)
@@ -140,13 +133,8 @@ def _decode_rest_variant(variant: str, payload: bytes, *, full_data: bytes) -> t
 
 
 def _parse_node_response_with_expected(data: bytes, expected: str | None) -> tuple[str, Any]:
-    variant, payload = _resolve_rest_payload(data, expected)
-    try:
-        return _decode_rest_variant(variant, payload, full_data=data)
-    except Exception:
-        if expected and expected != variant:
-            return _decode_rest_variant(expected, data, full_data=data)
-        raise
+    """Decode by the cleartext ``message_type``; there is no type sniffing."""
+    return _decode_rest_variant(expected or "ack", data, full_data=data)
 
 
 def _account_bytes_to_str(raw: bytes) -> str:
@@ -154,6 +142,25 @@ def _account_bytes_to_str(raw: bytes) -> str:
     if len(raw) == _identity.ACCOUNT_LEN:
         return _identity.bytes_to_account(raw)
     return ""
+
+
+def _order_id(value: Any, *, field: str, allow_zero: bool = False) -> int:
+    """A venue order id as a decimal string or int. ``True`` is not order 1."""
+    if isinstance(value, bool) or not isinstance(value, str | int):
+        raise TypeError(f"{field} must be a decimal string or int, got {type(value).__name__}")
+    text = str(value).strip()
+    if not text.isdigit() or (int(text) == 0 and not allow_zero):
+        raise ValueError(f"{field} must be a positive decimal venue id, got {value!r}")
+    return int(text)
+
+
+def _leg_correlation_id(value: Any) -> bytes:
+    """Each leg is its own order and needs a unique 16-byte correlation id."""
+    if value is None:
+        return uuid.uuid4().bytes
+    if not isinstance(value, bytes) or len(value) != 16:
+        raise ValueError("a leg correlation_id must be 16 bytes")
+    return value
 
 
 # Maximum legs / ids accepted in a single mass-quote, batch-cancel, or
@@ -180,11 +187,11 @@ def build_place_order_proto(
     expiry_time: int | None = None,
     correlation_id_bytes: bytes | None = None,
     options: PlaceOrderOptions | None = None,
-    scale: InstrumentDecimals | None = None,
+    *,
+    scale: InstrumentDecimals,
     client_order_id: str | None = None,
 ) -> bytes:
     """Build a bare PlaceOrderInput for HPKE sealing; return serialized bytes."""
-    scale = scale or _DEFAULT_SCALE
     opts = options or PlaceOrderOptions()
     if (quantity is None) == (opts.quote_notional is None):
         raise ValueError("exactly one of quantity or options.quote_notional is required")
@@ -289,10 +296,10 @@ def build_modify_order_proto(
     new_quantity: str | None = None,
     new_trigger_price: str | None = None,
     correlation_id_bytes: bytes = b"",
-    scale: InstrumentDecimals | None = None,
+    *,
+    scale: InstrumentDecimals,
 ) -> bytes:
     """Build a bare ModifyOrderInput for HPKE sealing; return serialized bytes."""
-    scale = scale or _DEFAULT_SCALE
     modify = sequencer_pb2.ModifyOrderInput(
         order_id=order_id,
         symbol_id=symbol_id,
@@ -432,10 +439,9 @@ def build_amend_tpsl_proto(
     stop_loss_price: str | None = None,
     symbol_id: int | None = None,
     position_side: str | Side | None = None,
-    scale: InstrumentDecimals | None = None,
+    scale: InstrumentDecimals,
 ) -> bytes:
     """Build a bare AmendTpslRequest for HPKE sealing."""
-    scale = scale or _DEFAULT_SCALE
     amend = sequencer_pb2.AmendTpslRequest(
         account=account,
         order_id=order_id,
@@ -481,7 +487,8 @@ def build_mass_quote_proto(
     legs: list[dict[str, Any]],
     correlation_id_bytes: bytes | None = None,
     post_only: bool | None = None,
-    scale: InstrumentDecimals | None = None,
+    *,
+    scale: InstrumentDecimals,
 ) -> bytes:
     """Build a bare MassQuoteInput for HPKE sealing; return serialized bytes.
 
@@ -496,7 +503,6 @@ def build_mass_quote_proto(
 
     Raises ``ValueError`` if ``legs`` is empty or has more than 20 entries.
     """
-    scale = scale or _DEFAULT_SCALE
     if not legs:
         raise ValueError("mass quote requires at least one leg")
     if len(legs) > _MAX_BATCH_LEGS:
@@ -517,16 +523,19 @@ def build_mass_quote_proto(
         pb_leg.price = format_decimal(leg["price"], scale.price_decimals)
         pb_leg.quantity = format_decimal(leg["quantity"], scale.quantity_decimals)
         pb_leg.time_in_force = _TIME_IN_FORCE_TO_PROTO[tif if isinstance(tif, str) else tif.value]
+        # cancel_order_id 0 or None means a pure place (no cancel target).
         cancel_id = leg.get("cancel_order_id")
-        # cancel_order_id is plain uint64; 0 means "pure place" (no cancel target).
-        pb_leg.cancel_order_id = int(cancel_id) if cancel_id else 0
+        pb_leg.cancel_order_id = (
+            0
+            if cancel_id is None
+            else _order_id(cancel_id, field="cancel_order_id", allow_zero=True)
+        )
         if leg.get("expiry_time") is not None:
             pb_leg.expiry_time = int(leg["expiry_time"])
         # Each leg becomes its own order, so it carries a unique 16-byte
         # correlation_id (the wire requires exactly 16 bytes per leg). Callers
         # may supply one explicitly; otherwise generate a fresh one.
-        leg_cid = leg.get("correlation_id")
-        pb_leg.correlation_id = leg_cid if leg_cid else uuid.uuid4().bytes
+        pb_leg.correlation_id = _leg_correlation_id(leg.get("correlation_id"))
 
     return mq.SerializeToString()
 
@@ -554,7 +563,7 @@ def build_batch_cancel_proto(
     bc = sequencer_pb2.BatchCancelInput(
         symbol_id=symbol_id,
         account=account,
-        order_ids=[int(oid) for oid in order_ids],
+        order_ids=[_order_id(oid, field="order_ids") for oid in order_ids],
     )
     if correlation_id_bytes is not None:
         bc.correlation_id = correlation_id_body_bytes(correlation_id_bytes)
@@ -567,7 +576,8 @@ def build_batch_modify_proto(
     account: bytes,
     legs: list[dict[str, Any]],
     correlation_id_bytes: bytes | None = None,
-    scale: InstrumentDecimals | None = None,
+    *,
+    scale: InstrumentDecimals,
 ) -> bytes:
     """Build a bare BatchModifyInput for HPKE sealing; return serialized bytes.
 
@@ -582,7 +592,6 @@ def build_batch_modify_proto(
     contains a leg with neither ``new_price`` nor ``new_quantity`` set (a no-op
     amend that the node would reject).
     """
-    scale = scale or _DEFAULT_SCALE
     if not legs:
         raise ValueError("batch modify requires at least one leg")
     if len(legs) > _MAX_BATCH_LEGS:
@@ -599,15 +608,14 @@ def build_batch_modify_proto(
 
     for leg in legs:
         pb_leg = bm.legs.add()
-        pb_leg.order_id = int(leg["order_id"])
+        pb_leg.order_id = _order_id(leg["order_id"], field="order_id")
         if leg.get("new_price") is not None:
             pb_leg.new_price = format_decimal(leg["new_price"], scale.price_decimals)
         if leg.get("new_quantity") is not None:
             pb_leg.new_quantity = format_decimal(leg["new_quantity"], scale.quantity_decimals)
         # Each leg carries a unique 16-byte correlation_id (wire requires exactly
         # 16 bytes per leg). Callers may supply one; otherwise generate a fresh one.
-        leg_cid = leg.get("correlation_id")
-        pb_leg.correlation_id = leg_cid if leg_cid else uuid.uuid4().bytes
+        pb_leg.correlation_id = _leg_correlation_id(leg.get("correlation_id"))
 
     return bm.SerializeToString()
 
@@ -711,11 +719,8 @@ def parse_node_response(data: bytes) -> dict[str, Any]:
 
 def parse_tpsl_ack(data: bytes) -> dict[str, Any]:
     """Decode a ``tpsl_ack`` plaintext body."""
-    variant, payload = _resolve_rest_payload(data, "tpsl_ack")
-    if variant != "tpsl_ack":
-        return {"type": variant or "unknown"}
     msg = sequencer_pb2.TpslAck()
-    msg.ParseFromString(payload)
+    msg.ParseFromString(data)
     out: dict[str, Any] = {
         "type": "tpsl_ack",
         "parent_order_id": msg.parent_order_id,
@@ -742,12 +747,8 @@ _MASS_QUOTE_LEG_STATUS_FROM_PROTO: dict[int, str] = {
 
 def parse_mass_quote_ack(data: bytes) -> dict[str, Any]:
     """Decode a ``MassQuoteAck`` body."""
-    variant, payload = _resolve_rest_payload(data, "mass_quote_ack")
-    if variant != "mass_quote_ack":
-        return {"type": variant or "unknown"}
-
     a = sequencer_pb2.MassQuoteAck()
-    a.ParseFromString(payload)
+    a.ParseFromString(data)
     results: list[dict[str, Any]] = []
     for r in a.results:
         results.append(
@@ -781,12 +782,8 @@ def _add_whole_request_reject(out: dict[str, Any], ack: Any) -> None:
 
 def parse_batch_cancel_ack(data: bytes) -> dict[str, Any]:
     """Decode a ``BatchCancelAck`` body."""
-    variant, payload = _resolve_rest_payload(data, "batch_cancel_ack")
-    if variant != "batch_cancel_ack":
-        return {"type": variant or "unknown"}
-
     a = sequencer_pb2.BatchCancelAck()
-    a.ParseFromString(payload)
+    a.ParseFromString(data)
     results: list[dict[str, Any]] = []
     for r in a.results:
         results.append(
@@ -809,12 +806,8 @@ def parse_batch_cancel_ack(data: bytes) -> dict[str, Any]:
 
 def parse_batch_modify_ack(data: bytes) -> dict[str, Any]:
     """Decode a ``BatchModifyAck`` body."""
-    variant, payload = _resolve_rest_payload(data, "batch_modify_ack")
-    if variant != "batch_modify_ack":
-        return {"type": variant or "unknown"}
-
     a = sequencer_pb2.BatchModifyAck()
-    a.ParseFromString(payload)
+    a.ParseFromString(data)
     results: list[dict[str, Any]] = []
     for r in a.results:
         results.append(
@@ -855,11 +848,8 @@ def _parse_count_ack_message(
 
 def parse_cancel_all_ack(data: bytes) -> dict[str, Any]:
     """Decode a ``CancelAllAck`` body."""
-    variant, payload = _resolve_rest_payload(data, "cancel_all_ack")
-    if variant != "cancel_all_ack":
-        return {"type": variant or "unknown"}
     msg = sequencer_pb2.CancelAllAck()
-    msg.ParseFromString(payload)
+    msg.ParseFromString(data)
     return _parse_count_ack_message(
         "cancel_all_ack", msg, count_field="cancelled", ids_field="cancelled_order_ids"
     )
@@ -867,11 +857,8 @@ def parse_cancel_all_ack(data: bytes) -> dict[str, Any]:
 
 def parse_close_all_ack(data: bytes) -> dict[str, Any]:
     """Decode a ``CloseAllAck`` body."""
-    variant, payload = _resolve_rest_payload(data, "close_all_ack")
-    if variant != "close_all_ack":
-        return {"type": variant or "unknown"}
     msg = sequencer_pb2.CloseAllAck()
-    msg.ParseFromString(payload)
+    msg.ParseFromString(data)
     return _parse_count_ack_message(
         "close_all_ack", msg, count_field="closed", ids_field="close_order_ids"
     )
@@ -879,11 +866,8 @@ def parse_close_all_ack(data: bytes) -> dict[str, Any]:
 
 def parse_reverse_ack(data: bytes) -> dict[str, Any]:
     """Decode a ``ReverseAck`` body."""
-    variant, payload = _resolve_rest_payload(data, "reverse_ack")
-    if variant != "reverse_ack":
-        return {"type": variant or "unknown"}
     msg = sequencer_pb2.ReverseAck()
-    msg.ParseFromString(payload)
+    msg.ParseFromString(data)
     return _parse_count_ack_message(
         "reverse_ack", msg, count_field="reversed", ids_field="reverse_order_ids"
     )
@@ -891,15 +875,7 @@ def parse_reverse_ack(data: bytes) -> dict[str, Any]:
 
 def parse_count_ack(data: bytes, expected: str) -> dict[str, Any]:
     """Decode a cancel_all_ack / close_all_ack / reverse_ack plaintext body."""
-    variant, parsed = _parse_node_response_with_expected(data, expected)
-    if variant == expected:
-        return parsed
-    if variant == "ack":
-        return parsed
-    reject = parse_node_response(data)
-    if reject.get("type") == "ack" and not reject.get("success", True):
-        return reject
-    return {"type": variant or "unknown"}
+    return _parse_node_response_with_expected(data, expected)[1]
 
 
 def parse_leverage_settings_proto(msg: sequencer_pb2.LeverageSettings) -> LeverageSettings:
@@ -1093,6 +1069,26 @@ def parse_order_row_proto(row: sequencer_pb2.OrderRow) -> OrderRow:
     )
 
 
+_TPSL_LEG_FROM_PROTO = {1: "TAKE_PROFIT", 2: "STOP_LOSS"}
+_TPSL_KIND_FROM_PROTO = {1: "ORDER", 2: "POSITION"}
+
+
+def parse_tpsl_update_proto(msg: sequencer_pb2.TpslUpdate) -> TpslUpdate:
+    """Decode a ``TpslUpdate`` push. An unknown enum value is ``None``."""
+    return TpslUpdate(
+        parent_order_id=str(msg.parent_order_id),
+        account=_account_bytes_to_str(msg.account),
+        symbol_id=int(msg.symbol_id),
+        position_side=_SIDE_FROM_PROTO.get(msg.position_side),
+        take_profit=_optional_text(msg, "take_profit"),
+        stop_loss=_optional_text(msg, "stop_loss"),
+        status=_TPSL_STATUS_FROM_PROTO.get(msg.status),
+        fired_leg=(_TPSL_LEG_FROM_PROTO.get(msg.fired_leg) if msg.HasField("fired_leg") else None),
+        kind=_TPSL_KIND_FROM_PROTO.get(msg.kind),
+        timestamp=int(msg.timestamp),
+    )
+
+
 def parse_get_order_reply_proto(msg: sequencer_pb2.GetOrderReply) -> OrderRow | None:
     if not msg.HasField("order"):
         return None
@@ -1100,6 +1096,11 @@ def parse_get_order_reply_proto(msg: sequencer_pb2.GetOrderReply) -> OrderRow | 
 
 
 def parse_open_orders_snapshot_proto(msg: sequencer_pb2.OpenOrdersSnapshot) -> OpenOrdersSnapshot:
+    """Decode a snapshot. A refused request raises its code; it is not an empty book."""
+    if msg.HasField("error_code"):
+        raise make_order_error_from_json(
+            msg.reject_text if msg.HasField("reject_text") else None, str(msg.error_code)
+        )
     corr = _correlation_id_to_int(msg.correlation_id) if msg.correlation_id else 0
     rows = tuple(
         OpenOrderRow(
@@ -1168,8 +1169,6 @@ def parse_account_summary_update_proto(
 def parse_node_response_snapshot(data: bytes, message_type: str | None = None) -> tuple[str, Any]:
     """Decode REST snapshot plaintext into ``(variant, parsed)``."""
     expected = message_type.replace("-", "_") if message_type else None
-    if expected in ("account_margin", "account_margin_update", "account_update"):
-        expected = "account_summary_update"
     return _parse_node_response_with_expected(data, expected)
 
 
@@ -1217,7 +1216,7 @@ def parse_balance_update_proto(msg: sequencer_pb2.BalanceUpdateMessage) -> Balan
 
 SequencerPush: TypeAlias = (
     OrderUpdate
-    | PositionUpdate
+    | TpslUpdate
     | PositionsSnapshot
     | SystemHealthUpdate
     | BalanceAndPositionPush
@@ -1338,8 +1337,12 @@ def parse_sequencer_to_edge_message(data: bytes, message_type: str | None = None
         msg = sequencer_pb2.LeverageSettings()
         msg.ParseFromString(data)
         return parse_leverage_settings_proto(msg)
-    if mt in ("account_summary_update", "account_margin_update", "account_update"):
+    if mt == "account_summary_update":
         msg = sequencer_pb2.AccountSummaryUpdate()
         msg.ParseFromString(data)
         return parse_account_summary_update_proto(msg)
+    if mt == "tpsl_update":
+        msg = sequencer_pb2.TpslUpdate()
+        msg.ParseFromString(data)
+        return parse_tpsl_update_proto(msg)
     return UnknownSequencerPush(oneof_field=mt or None)

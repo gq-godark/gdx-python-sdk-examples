@@ -36,7 +36,6 @@ from godark import (
     OrderUpdate,
     PlaceOrderOptions,
     PositionsSnapshot,
-    PositionUpdate,
     Side,
     SystemHealthUpdate,
     TimeInForce,
@@ -101,13 +100,6 @@ async def main() -> int:
         bump("order_update")
         order_events.append(u)
 
-    def on_pos(u: PositionUpdate) -> None:
-        bump("position_update")
-        print(
-            f"POS    side={u.side}  size={u.size}  entry={u.entry_price}",
-            flush=True,
-        )
-
     # Capture a BTC mark from an authenticated positions snapshot when a row
     # actually includes one. A flat account has no mark here; pricing then uses
     # public open interest. Keep the venue decimal string (no float→str).
@@ -165,7 +157,6 @@ async def main() -> int:
         non_fatal.append(str(e))
 
     client.on_order_update(on_order)
-    client.on_position_update(on_pos)
     client.on_positions_snapshot(on_snap)
     client.on_system_health(on_health)
     client.on_balance_update(on_bal)

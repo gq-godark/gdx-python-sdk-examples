@@ -60,15 +60,6 @@ class OrderUpdateType(str, Enum):
     ACK = "ACK"
 
 
-class PositionUpdateType(str, Enum):
-    SNAPSHOT = "SNAPSHOT"
-    OPEN = "OPEN"
-    INCREASE = "INCREASE"
-    DECREASE = "DECREASE"
-    CLOSE = "CLOSE"
-    FUNDING_APPLIED = "FUNDING_APPLIED"
-
-
 class CancelReason(str, Enum):
     USER_REQUESTED = "USER_REQUESTED"
     IOC_REMAINDER = "IOC_REMAINDER"
@@ -163,15 +154,6 @@ def is_live_order_status(status: str | OrderStatus | None) -> bool:
     """True only for a known live status. Empty or unknown is never live."""
     return _status_text(status) in LIVE_ORDER_STATUSES
 
-
-_POSITION_UPDATE_TYPE_FROM_PROTO: dict[int, PositionUpdateType] = {
-    1: PositionUpdateType.SNAPSHOT,
-    2: PositionUpdateType.OPEN,
-    3: PositionUpdateType.INCREASE,
-    4: PositionUpdateType.DECREASE,
-    5: PositionUpdateType.CLOSE,
-    6: PositionUpdateType.FUNDING_APPLIED,
-}
 
 _CANCEL_REASON_FROM_PROTO: dict[int, CancelReason] = {
     1: CancelReason.USER_REQUESTED,
@@ -329,10 +311,6 @@ def order_status_from_proto(value: int) -> OrderStatus | None:
 
 def order_update_type_from_proto(value: int) -> OrderUpdateType | None:
     return _ORDER_UPDATE_TYPE_FROM_PROTO.get(value)
-
-
-def position_update_type_from_proto(value: int) -> PositionUpdateType:
-    return _POSITION_UPDATE_TYPE_FROM_PROTO[value]
 
 
 def cancel_reason_from_proto(value: int) -> CancelReason | None:
