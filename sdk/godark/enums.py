@@ -277,8 +277,7 @@ _RESPONSE_MESSAGE_TYPE_TO_PROTO: dict[str, int] = {
     "positions_snapshot": 5,
     "balance_and_position": 6,
     "account_summary_update": 7,
-    # Older edge names; same wire value as account_summary_update.
-    "account_margin_update": 7,
+    # Core's wire name for the same type.
     "account_update": 7,
     "mass_quote_ack": 8,
     "batch_cancel_ack": 9,
