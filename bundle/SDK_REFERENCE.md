@@ -164,7 +164,7 @@ opening burst of pushes:
 
 ```python
 client.on_order_update(lambda u: print("ORDER", u.order_id, u.status))
-client.on_position_update(lambda u: print("POS", u.side, u.size))
+client.on_positions_snapshot(lambda s: print("POS rows", len(s.rows)))
 client.on_reconnect(lambda: print("reconnected"))
 client.on_error(lambda e: print("non-fatal:", e))
 ```
@@ -173,7 +173,7 @@ Unlike the C++ SDK (where each `on_*` is an assignable function-object slot),
 the Python SDK uses **registrar methods** — each `on_*` call appends to an
 internal list, so multiple subscribers are allowed.
 
-In addition to `on_order_update` / `on_position_update`, the SDK surfaces every
+In addition to `on_order_update`, the SDK surfaces every
 other push the sequencer can emit on the trading WebSocket:
 
 ```python
@@ -187,7 +187,7 @@ client.on_funding_rate_update(on_funding)
 | Registrar | Payload |
 |-----------|---------|
 | `on_order_update(cb)` | `OrderUpdate` |
-| `on_position_update(cb)` | `PositionUpdate` |
+| `on_tpsl_update(cb)` | `TpslUpdate` |
 | `on_positions_snapshot(cb)` | `PositionsSnapshot` |
 | `on_system_health(cb)` | `SystemHealthUpdate` |
 | `on_balance_update(cb)` | `BalanceUpdate` |
@@ -211,7 +211,7 @@ async for u in client.order_updates():
 | Iterator | Yields |
 |----------|--------|
 | `order_updates()` | `OrderUpdate` |
-| `position_updates()` | `PositionUpdate` |
+| `tpsl_updates()` | `TpslUpdate` |
 | `positions_snapshots()` | `PositionsSnapshot` |
 | `system_health_updates()` | `SystemHealthUpdate` |
 | `balance_updates()` | `BalanceUpdate` |
@@ -222,6 +222,9 @@ Each push has a single bounded `asyncio.Queue` of size `stream_buffer_size`
 (default 256). On overflow the **oldest** item is dropped and a warning is
 logged — this matches the C++ SDK's behaviour. Both the iterator and the
 matching `on_*` callback fire for the same item.
+
+
+> **Note:** There is no per-fill `position_update` stream on the wire. Positions arrive as `PositionsSnapshot` (and rows inside `balance_and_position`).
 
 ### Push-payload reference
 
@@ -274,17 +277,6 @@ positive value is a fee charged. A negative `trading_fee` is a maker rebate.
 `realized_pnl` is an optional exact decimal string (`None` when absent).
 `realized_pnl` and `leverage` are populated on closing/terminal fills when the
 sequencer includes them.
-
-### PositionUpdate
-
-Position lifecycle event. Fields:
-`account`, `symbol_id` (int), `side` (`Side`), `update_type`
-(`PositionUpdateType`), `size`, `entry_price`, `previous_size`, `fill_price`,
-`fill_qty`, `correlation_id`, `timestamp`.
-
-`PositionUpdateType.FUNDING_APPLIED` is delivered for funding accruals — it
-appears in this Python SDK in addition to the standard Open / Increase /
-Decrease / Close / Snapshot transitions.
 
 ### PositionRow / PositionsSnapshot
 
@@ -339,7 +331,6 @@ name (e.g. `Side.SELL == "SELL"`, `str(OrderType.LIMIT) == "OrderType.LIMIT"`,
 
 An unknown wire status decodes to `None` on `OrderUpdate` (empty string on
 `OrderRow`) and is neither live nor terminal.
-- `PositionUpdateType`: `SNAPSHOT`, `OPEN`, `INCREASE`, `DECREASE`, `CLOSE`, `FUNDING_APPLIED`
 - `CancelReason`: `USER_REQUESTED`, `IOC_REMAINDER`, `FOK_NOT_FILLED`, `EXPIRED`, `SYSTEM`, `ADL`, `LIQUIDATED_CANCELED`, `MARGIN_CANCELED`, `REDUCE_ONLY`, `STP_EXPIRE_TAKER`, `STP_CANCEL_RESTING`, `MIN_FILL_REMAINDER`
 - `PositionsSnapshotSource`: `UNSPECIFIED`, `INITIAL`, `PERIODIC`, `EVENT`
 
@@ -394,10 +385,10 @@ Recipients run `bash scripts/setup_venv.sh` after copying `.env.example` →
 `.env`. The script:
 
 1. Creates a `.venv` with the first `python3 >= 3.10` it finds (override with `PYTHON=/path/to/python3.12`).
-2. If the bundle includes `wheels/godark-*.whl`, installs that wheel; otherwise installs the included `sdk/` directory (`pip install ./sdk`).
+2. If the bundle includes `wheels/godark-*.whl`, installs that wheel; otherwise installs the vendored `sdk/` directory in editable-equivalent mode (`pip install ./sdk`).
 3. Resolves third-party dependencies (`websockets`, `cryptography`, `protobuf`, `httpx`) from PyPI via the wheel/sdist metadata.
 
-Force install from the included sources (debugging) with
+Force install from the vendored sources (debugging) with
 `PREFER_SDK_SOURCE=1 bash scripts/setup_venv.sh`.
 
 To use `godark` from your own project, install the wheel directly:
@@ -426,6 +417,11 @@ sdk/
     └── _generated/…          # committed *_pb2.py protobuf stubs
 ```
 
+Maintainers refresh `sdk/` from a sibling upstream checkout:
+
+```bash
+./scripts/refresh_sdk.sh /path/to/gdx-python-sdk
+```
 
 ## GodarkRestClient API
 
