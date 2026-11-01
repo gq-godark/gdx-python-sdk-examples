@@ -1,0 +1,17 @@
+# Lint the examples and check that they import against the vendored SDK.
+
+default:
+  tags: [sdk]
+  image: python:3.12-slim
+  interruptible: true
+
+stages: [check]
+
+examples:
+  stage: check
+  script:
+    - pip install --quiet ./sdk ruff==0.15.9
+    - ruff check examples
+    - ruff format --check examples
+    - python -m py_compile examples/*.py
+    - cd examples && python -c "import godark, quickstart, full_trader_example, full_trader_rest, rest_client_example"

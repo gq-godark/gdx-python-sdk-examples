@@ -36,7 +36,7 @@ def encode_hpke_setup_reply(conn_id: int, established: bool) -> bytes:
 
 
 def encrypted_order_request(
-    header: edge_pb2.OrderHeader, encrypted_body: bytes
+    header: edge_pb2.RequestHeader, encrypted_body: bytes
 ) -> edge_pb2.EncryptedEdgeRequest:
     return edge_pb2.EncryptedEdgeRequest(
         version=WIRE_VERSION,
@@ -125,22 +125,29 @@ def decode_binary_frame(data: bytes) -> tuple[DecodedBinary, Any]:
     return DecodedBinary.IGNORED, None
 
 
-def build_order_header_proto(
+def build_request_header(
     *,
     account: bytes,
-    symbol_id: int,
+    symbol_id: int | None,
     request_type_str: str,
     nonce: int,
     body_length: int,
     correlation_id: bytes,
     conn_id: int,
-) -> edge_pb2.OrderHeader:
-    return edge_pb2.OrderHeader(
+) -> edge_pb2.RequestHeader:
+    """Cleartext header of an encrypted request. Its serialized bytes are the AAD.
+
+    ``symbol_id`` is the partition key from :func:`godark.enums.header_symbol_for`;
+    ``None`` leaves it unset for the account lane.
+    """
+    header = edge_pb2.RequestHeader(
         account=account,
-        symbol_id=symbol_id,
         request_type=request_type_to_proto(request_type_str),
         nonce=nonce,
         body_length=body_length,
         correlation_id=correlation_id,
         conn_id=conn_id,
     )
+    if symbol_id is not None:
+        header.symbol_id = symbol_id
+    return header

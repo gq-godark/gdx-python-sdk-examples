@@ -200,7 +200,7 @@ build artifacts) are **not** included.
 
 | Path | Purpose |
 |------|---------|
-| `sdk/` | Vendored `godark` package (`pyproject.toml`, `godark/`, `shared/symbols.json`) |
+| `sdk/` | Vendored `godark` package (`pyproject.toml`, `godark/`) |
 | `wheels/` | Present in **published tarballs** — packaged wheels for `pip install` |
 | `examples/` | Runnable MM scripts (`dotenv.py` helpers live beside them) |
 | `.env.example` | Credential template copied to `.env` |

@@ -81,6 +81,7 @@ class CancelReason(str, Enum):
     REDUCE_ONLY = "REDUCE_ONLY"
     STP_EXPIRE_TAKER = "STP_EXPIRE_TAKER"
     STP_CANCEL_RESTING = "STP_CANCEL_RESTING"
+    MIN_FILL_REMAINDER = "MIN_FILL_REMAINDER"
 
 
 # ---------------------------------------------------------------------------
@@ -184,6 +185,7 @@ _CANCEL_REASON_FROM_PROTO: dict[int, CancelReason] = {
     9: CancelReason.REDUCE_ONLY,
     10: CancelReason.STP_EXPIRE_TAKER,
     11: CancelReason.STP_CANCEL_RESTING,
+    12: CancelReason.MIN_FILL_REMAINDER,
 }
 
 # ---------------------------------------------------------------------------
@@ -215,13 +217,9 @@ _REQUEST_TYPE_TO_PROTO: dict[str, int] = {
     "cancel": 2,
     "modify": 3,
     "subscribe": 4,
-    # Legacy alias; wire value is GET_OPEN_ORDERS.
-    "signing": 5,
     "get_open_orders": 5,
-    # Legacy alias; wire value is ADJUST_MARGIN.
-    "get_order_history": 7,
-    "adjust_margin": 7,
     "update_leverage": 6,
+    "adjust_margin": 7,
     "mass_quote": 8,
     "batch_cancel": 9,
     "batch_modify": 10,
@@ -230,11 +228,64 @@ _REQUEST_TYPE_TO_PROTO: dict[str, int] = {
     "update_margin_mode": 13,
     "get_positions": 14,
     "get_account": 15,
-    "get_order": 19,
     "cancel_all": 16,
     "close_all": 17,
     "reverse": 18,
+    "get_order": 19,
+    "set_referrer": 20,
 }
+
+
+class Partition(Enum):
+    """Where core routes a request type (``RequestType::partition``)."""
+
+    #: One market's book. The header names the market.
+    BOOK = "book"
+    #: The account lane. The header names no market.
+    ACCOUNT = "account"
+    #: One market's book, or the account lane for every market.
+    BOOK_OR_ACCOUNT = "book_or_account"
+
+
+_REQUEST_PARTITION: dict[str, Partition] = {
+    "place": Partition.BOOK,
+    "cancel": Partition.BOOK,
+    "modify": Partition.BOOK,
+    "update_leverage": Partition.BOOK,
+    "adjust_margin": Partition.BOOK,
+    "mass_quote": Partition.BOOK,
+    "batch_cancel": Partition.BOOK,
+    "batch_modify": Partition.BOOK,
+    "cancel_tpsl": Partition.BOOK,
+    "amend_tpsl": Partition.BOOK,
+    "update_margin_mode": Partition.BOOK,
+    "reverse": Partition.BOOK,
+    "cancel_all": Partition.BOOK_OR_ACCOUNT,
+    "close_all": Partition.BOOK_OR_ACCOUNT,
+    "subscribe": Partition.ACCOUNT,
+    "get_open_orders": Partition.ACCOUNT,
+    "get_positions": Partition.ACCOUNT,
+    "get_account": Partition.ACCOUNT,
+    "get_order": Partition.ACCOUNT,
+    "set_referrer": Partition.ACCOUNT,
+}
+
+
+def header_symbol_for(request_type: str, symbol_id: int | None) -> int | None:
+    """Header ``symbol_id`` for ``request_type``, or ``None`` for the account lane.
+
+    Core refuses a header whose key does not fit the request type, so the
+    mismatch is raised here before anything is sent.
+    """
+    partition = _REQUEST_PARTITION[request_type]
+    if symbol_id is not None and symbol_id <= 0:
+        raise ValueError(f"{request_type}: symbol id must be positive, got {symbol_id}")
+    if partition is Partition.BOOK and symbol_id is None:
+        raise ValueError(f"{request_type} goes to one market's book and must name it")
+    if partition is Partition.ACCOUNT and symbol_id is not None:
+        raise ValueError(f"{request_type} goes to the account lane and names no market")
+    return symbol_id
+
 
 _RESPONSE_MESSAGE_TYPE_TO_PROTO: dict[str, int] = {
     "order_update": 1,

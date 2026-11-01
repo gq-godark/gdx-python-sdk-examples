@@ -8,7 +8,7 @@ explicit 96-bit nonce (``0u32_be ‖ counter_be``).
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from pyhpke import AEADId, CipherSuite, KDFId, KEMId
@@ -62,10 +62,10 @@ def _open(key: bytes, nonce: bytes, aad: bytes, ciphertext: bytes) -> bytes:
 
 @dataclass
 class SealedSession:
-    """Application keys after HPKE export."""
+    """Application keys after HPKE export. ``repr`` never shows key bytes."""
 
-    k_c2s: bytes
-    k_s2c: bytes
+    k_c2s: bytes = field(repr=False)
+    k_s2c: bytes = field(repr=False)
 
     def seal_c2s(self, nonce: bytes, aad: bytes, plaintext: bytes) -> bytes:
         return _seal(self.k_c2s, nonce, aad, plaintext)
@@ -82,9 +82,9 @@ class SealedSession:
 
 @dataclass
 class StaticKeyPair:
-    """Sequencer static recipient keypair (tests / mock edge)."""
+    """Sequencer static recipient keypair (tests / mock edge). ``repr`` hides the private key."""
 
-    private: bytes
+    private: bytes = field(repr=False)
     public: bytes
 
     @classmethod
@@ -135,20 +135,16 @@ def parse_pinned_static_public_key(hex_str: str) -> bytes:
     return key
 
 
+#: Environment variables that may carry the pinned sequencer HPKE public key.
+HPKE_PIN_ENV_VARS = ("GDX_HPKE_STATIC_PUBLIC_KEY", "GODARK_HPKE_STATIC_PUBLIC_KEY")
+
+
 def pinned_sequencer_static_pub(explicit_hex: str | None = None) -> bytes:
     """Resolve the pinned sequencer key from an argument or supported env vars."""
     value = explicit_hex or next(
         (
             os.environ[name].strip()
-            for name in (
-                "GDX_HPKE_STATIC_PUBLIC_KEY",
-                "GDX_HPKE_STATIC_PUBKEY",
-                "GODARK_HPKE_STATIC_PUBLIC_KEY",
-                "VITE_GDX_HPKE_STATIC_PUBKEY",
-                "GDX_HPKE_STATIC_PUBLIC_KEY",
-                "GDX_HPKE_STATIC_PUBKEY",
-                "GODARK_HPKE_STATIC_PUBLIC_KEY",
-            )
+            for name in HPKE_PIN_ENV_VARS
             if os.environ.get(name, "").strip()
         ),
         "",

@@ -1,32 +1,26 @@
-"""Default trading symbol id map — offline fallback when edge fetch fails."""
+"""Instrument metadata: symbol ids and decimals from the edge.
+
+Trading uses the live ``GET /api/v1/instruments`` catalog. The bundled map is
+for offline tests and mocks only; it is never used when the edge fetch fails.
+"""
 
 from __future__ import annotations
 
-import json
-import logging
-import warnings
 from dataclasses import dataclass
-from importlib import resources
-from pathlib import Path
 from typing import Any
-
-_LOG = logging.getLogger("godark.symbols")
 
 _FALLBACK: dict[str, int] = {
     "BTC-USDC-PERP": 1,
     "ETH-USDC-PERP": 2,
-    "SOL-USDC-PERP": 5,
+    "SOL-USDC-PERP": 3,
 }
 
-# Conservative offline defaults when instruments cannot be fetched.
+# Offline decimals for tests and mocks.
 _FALLBACK_DECIMALS: dict[str, tuple[int, int]] = {
     "BTC-USDC-PERP": (1, 4),
     "ETH-USDC-PERP": (2, 3),
     "SOL-USDC-PERP": (2, 2),
 }
-
-# Repo-relative path: src/godark/_symbols.py -> ../../shared/symbols.json
-_MONOREPO_PATH = Path(__file__).resolve().parent / "../../shared/symbols.json"
 
 
 @dataclass(frozen=True)
@@ -75,65 +69,28 @@ def parse_decimals_map_from_instruments(data: dict[str, Any]) -> dict[str, Instr
 
 
 def load_offline_symbol_map() -> dict[str, int]:
-    """Load bundled/offline fallback map (tests or edge unreachable)."""
-    try:
-        txt = resources.files("godark").joinpath("symbols.json").read_text(encoding="utf-8")
-        data = json.loads(txt)
-        if isinstance(data, dict):
-            return {str(k): int(v) for k, v in data.items()}
-    except Exception:
-        pass
-
-    try:
-        if _MONOREPO_PATH.is_file():
-            txt = _MONOREPO_PATH.read_text(encoding="utf-8")
-            data = json.loads(txt)
-            if isinstance(data, dict):
-                return {str(k): int(v) for k, v in data.items()}
-    except Exception:
-        pass
-
-    warnings.warn(
-        "Could not load symbols.json from package or monorepo; using hardcoded fallback. "
-        "Run `pip install -e .` from python/ or connect to edge for live instruments.",
-        stacklevel=2,
-    )
+    """Bundled symbol ids for offline tests and mocks. Not used for live trading."""
     return dict(_FALLBACK)
 
 
 def load_offline_decimals_map() -> dict[str, InstrumentDecimals]:
-    """Offline price/quantity decimal defaults keyed by symbol."""
+    """Bundled decimals for offline tests and mocks. Not used for live trading."""
     return {
         sym: InstrumentDecimals(price_decimals=pd, quantity_decimals=qd)
         for sym, (pd, qd) in _FALLBACK_DECIMALS.items()
     }
 
 
-def load_default_symbol_map() -> dict[str, int]:
-    """Backward-compatible alias for offline fallback map."""
-    return load_offline_symbol_map()
-
-
-async def load_symbol_map_from_edge(rest_base_url: str) -> dict[str, int]:
-    """Fetch symbol map from edge; fall back to offline map on failure."""
-    from ._rest_transport import RestTransport
-
-    transport = RestTransport(rest_base_url)
-    try:
-        data = await transport.instruments_public()
-        return parse_symbol_map_from_instruments(data)
-    except Exception as exc:
-        _LOG.warning("edge instruments fetch failed (%s); using offline fallback", exc)
-        return load_offline_symbol_map()
-    finally:
-        await transport.aclose()
-
-
 async def load_instruments_from_edge(
     rest_base_url: str,
 ) -> tuple[dict[str, int], dict[str, InstrumentDecimals]]:
-    """Fetch symbol id + decimals maps; fall back offline on failure."""
+    """Fetch symbol ids and decimals from ``GET /api/v1/instruments``.
+
+    Raises :class:`~godark.errors.ConnectionError` when the catalog cannot be
+    loaded. Trading on guessed ids could send an order to the wrong market.
+    """
     from ._rest_transport import RestTransport
+    from .errors import ConnectionError
 
     transport = RestTransport(rest_base_url)
     try:
@@ -143,7 +100,6 @@ async def load_instruments_from_edge(
             parse_decimals_map_from_instruments(data),
         )
     except Exception as exc:
-        _LOG.warning("edge instruments fetch failed (%s); using offline fallback", exc)
-        return load_offline_symbol_map(), load_offline_decimals_map()
+        raise ConnectionError(f"could not load instruments from the edge: {exc}") from exc
     finally:
         await transport.aclose()

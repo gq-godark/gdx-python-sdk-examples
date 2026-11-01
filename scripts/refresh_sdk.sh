@@ -25,16 +25,15 @@ if [[ ! -d "$SRC/src/godark/_generated" ]]; then
   exit 1
 fi
 
-echo "Refreshing $DEST_SDK/godark and shared/symbols.json from $SRC ..."
-mkdir -p "$DEST_SDK/godark" "$DEST_SDK/shared"
+echo "Refreshing $DEST_SDK/godark from $SRC ..."
+mkdir -p "$DEST_SDK/godark"
+rm -rf "$DEST_SDK/shared"
 
 rsync -a --delete \
   --exclude '__pycache__' \
   --exclude '*.pyc' \
-  --exclude 'symbols.json' \
   "$SRC/src/godark/" "$DEST_SDK/godark/"
 
-cp "$SRC/shared/symbols.json" "$DEST_SDK/shared/symbols.json"
 git -C "$SRC" rev-parse HEAD > "$DEST_SDK/UPSTREAM_REF"
 
 echo "Vendored size:"

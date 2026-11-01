@@ -101,18 +101,6 @@ def _normalize_inbound_message(msg: dict[str, Any]) -> dict[str, Any]:
             }
         return {"type": "auth_result", "success": False, "error": "invalid auth response"}
 
-    if op in ("session.setup", "session_setup"):
-        if code != 0:
-            return {"type": "error", "message": err_text or "session setup failed"}
-        if not isinstance(data, dict):
-            return {"type": "error", "message": "invalid session response"}
-        seq_pk = data.get("sequencer_ecdh_pubkey") or data.get("server_ecdh_pubkey", "")
-        return {
-            "type": "session_established",
-            "sequencer_ecdh_pubkey": seq_pk,
-            "session_id": data.get("session_id"),
-        }
-
     if op in ("hpke.setup", "hpke_setup"):
         if code != 0:
             return {"type": "error", "message": err_text or "HPKE setup failed"}
@@ -204,8 +192,8 @@ def _normalize_inbound_message(msg: dict[str, Any]) -> dict[str, Any]:
             "wire_id": wire_id,
         }
 
-    if isinstance(data, dict) and data.get("event") == "rekey_required":
-        return {"type": "rekey_required", "session_id": data.get("session_id")}
+    if isinstance(data, dict) and data.get("event") == "session_invalidated":
+        return {"type": "session_invalidated"}
 
     if (
         isinstance(data, dict)
@@ -236,10 +224,9 @@ class TransportConfig:
     :class:`ssl.SSLContext` for client certs, CA bundles, etc.).
     ``wss://`` URIs default to the platform TLS context when ``ssl`` is omitted.
 
-    When ``use_docs_wire`` is True (default), outbound frames use the public-docs
-    envelope ``{id, op, args}`` and inbound ``{id, op, code, data?, message?}``
-    replies are normalized to the legacy ``type`` / ``event`` shapes the rest of
-    the client expects.
+    Outbound frames use the edge envelope ``{id, op, args}``. Inbound
+    ``{id, op, code, data?, message?}`` replies are normalized to the
+    ``type`` / ``event`` shapes the client dispatches on.
     """
 
     ssl: ssl.SSLContext | bool | None = None
@@ -253,7 +240,6 @@ class TransportConfig:
     stale_timeout: float | None = None
     missed_heartbeat_limit: int | None = None
     command_timeout: float | None = None
-    use_docs_wire: bool = True
 
 
 class EdgeTransport:
@@ -322,7 +308,6 @@ class EdgeTransport:
         # lock so writes never interleave on the socket.
         self._write_lock = asyncio.Lock()
         self._background_sends: set[asyncio.Task] = set()
-        self._use_docs_wire: bool = self._config.use_docs_wire
         self._hpke_setup_future: asyncio.Future | None = None
 
         # Subscription waiters
@@ -336,8 +321,7 @@ class EdgeTransport:
         # edge moved to encrypt-everything for authenticated user streams.
         self.on_auth_result: Callable | None = None
         self.on_encrypted_push: Callable | None = None
-        self.on_session_established: Callable | None = None
-        self.on_rekey_required: Callable | None = None
+        self.on_session_invalidated: Callable | None = None
         self.on_disconnect: Callable | None = None
         self.on_stale: Callable[[str], None] | None = None
         # Public market snapshots (funding_rate, volume, open_interest) on /ws/v1.
@@ -346,10 +330,6 @@ class EdgeTransport:
     @property
     def is_connected(self) -> bool:
         return self._connected and self._ws is not None
-
-    @property
-    def use_docs_wire(self) -> bool:
-        return self._use_docs_wire
 
     @property
     def command_timeout(self) -> float:
@@ -650,11 +630,10 @@ class EdgeTransport:
             self._sub_expected = len(channels)
             self._sub_op = op
             sub_msg: dict[str, Any] = {
+                "id": self._new_wire_id(),
                 "op": op,
                 "args": [{"channel": c} for c in channels],
             }
-            if self._use_docs_wire:
-                sub_msg["id"] = self._new_wire_id()
             await self.send_json(sub_msg)
             try:
                 await asyncio.wait_for(self._sub_waiter, timeout=self._command_timeout)
@@ -667,6 +646,7 @@ class EdgeTransport:
     async def authenticate_signed(self, api_key: str, timestamp_ms: int, signature: str) -> dict:
         """Signed API-key login: Ed25519 over ``{timestamp}GET/ws/v1``."""
         payload = {
+            "id": self._new_wire_id(),
             "op": "login",
             "args": {
                 "api_key": api_key,
@@ -674,20 +654,6 @@ class EdgeTransport:
                 "signature": signature,
             },
         }
-        if self._use_docs_wire:
-            payload["id"] = self._new_wire_id()
-        return await self._authenticate_payload(payload)
-
-    async def authenticate(self, api_key: str) -> dict:
-        """Send auth message and await auth_result."""
-        if self._use_docs_wire:
-            payload = {
-                "id": self._new_wire_id(),
-                "op": "login",
-                "args": {"token": api_key},
-            }
-        else:
-            payload = {"type": "auth", "data": {"token": api_key}}
         return await self._authenticate_payload(payload)
 
     async def _authenticate_payload(self, payload: dict) -> dict:
@@ -828,14 +794,18 @@ class EdgeTransport:
         try:
             async for raw in self._ws:
                 self._note_inbound()
-                if isinstance(raw, bytes):
-                    self._dispatch_binary(raw)
-                    continue
+                # One bad frame or handler must not end the session.
                 try:
-                    msg = json.loads(raw)
-                except json.JSONDecodeError:
-                    continue
-                self._dispatch(_normalize_inbound_message(msg))
+                    if isinstance(raw, bytes):
+                        self._dispatch_binary(raw)
+                        continue
+                    try:
+                        msg = json.loads(raw)
+                    except json.JSONDecodeError:
+                        continue
+                    self._dispatch(_normalize_inbound_message(msg))
+                except Exception:
+                    logger.exception("inbound frame handling failed; frame dropped")
         except websockets.ConnectionClosed:
             pass
         except asyncio.CancelledError:
@@ -872,14 +842,10 @@ class EdgeTransport:
                 self.on_auth_result(msg)
             return
 
-        if msg_type == "session_established":
-            if self.on_session_established:
-                self.on_session_established(msg)
-            return
-
-        if msg_type == "rekey_required":
-            if self.on_rekey_required:
-                self.on_rekey_required(msg)
+        # The sequencer link moved; the edge dropped this connection's HPKE session.
+        if msg_type == "session_invalidated":
+            if self.on_session_invalidated:
+                self.on_session_invalidated(msg)
             return
 
         if msg_type == "encrypted_push":
@@ -897,6 +863,11 @@ class EdgeTransport:
                 self._sub_expected -= 1
                 if self._sub_expected <= 0:
                     self._sub_waiter.set_result(None)
+            return
+
+        # An error that names its request goes to that request.
+        if msg_type == "error" and (msg.get("correlation_id") or msg.get("wire_id")):
+            self.resolve_command(msg)
             return
 
         # Unknown channels arrive as a type-tagged error push (parse failure),
@@ -974,16 +945,7 @@ class EdgeTransport:
                     break
 
                 try:
-                    if self._use_docs_wire:
-                        await self.send_json(
-                            {
-                                "id": self._new_wire_id(),
-                                "op": "ping",
-                                "args": {},
-                            }
-                        )
-                    else:
-                        await self.send_json({"type": "ping"})
+                    await self.send_json({"id": self._new_wire_id(), "op": "ping", "args": {}})
                     self._inbound_since_ping = False
                 except Exception as exc:
                     # send_json already signaled disconnect; still surface stale

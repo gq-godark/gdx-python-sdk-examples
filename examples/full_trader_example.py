@@ -12,25 +12,6 @@ import sys
 from collections import defaultdict, deque
 
 from dotenv import get_first, load_dotenv, print_order_error, private_key_material
-from godark import (
-    BalanceUpdate,
-    Environment,
-    FundingRateUpdate,
-    GodarkClient,
-    GodarkRestClient,
-    LeverageSettings,
-    MarginAlert,
-    OrderType,
-    OrderUpdate,
-    PlaceOrderOptions,
-    PositionUpdate,
-    PositionsSnapshot,
-    SettlementUpdate,
-    Side,
-    SystemHealthUpdate,
-    TimeInForce,
-    TransportConfig,
-)
 from trade_safety import (
     QTY,
     SYMBOL,
@@ -41,6 +22,25 @@ from trade_safety import (
     post_only_price,
     read_book,
     resolve_live_mark,
+)
+
+from godark import (
+    AccountSummaryUpdate,
+    BalanceUpdate,
+    Environment,
+    FundingRateUpdate,
+    GodarkClient,
+    GodarkRestClient,
+    LeverageSettings,
+    OrderType,
+    OrderUpdate,
+    PlaceOrderOptions,
+    PositionsSnapshot,
+    PositionUpdate,
+    Side,
+    SystemHealthUpdate,
+    TimeInForce,
+    TransportConfig,
 )
 
 
@@ -91,9 +91,7 @@ async def main() -> int:
 
     client = GodarkClient(**client_kwargs)
     rest_kwargs = {
-        k: client_kwargs[k]
-        for k in ("api_key_id", "private_key", "account", "user_uuid")
-        if k in client_kwargs
+        k: client_kwargs[k] for k in ("api_key_id", "private_key", "account") if k in client_kwargs
     }
     if edge:
         rest_kwargs["rest_base_url"] = edge
@@ -134,8 +132,7 @@ async def main() -> int:
     def on_health(h: SystemHealthUpdate) -> None:
         bump("system_health")
         print(
-            f"HEALTH nodes={h.total_nodes}  accepting={h.accepting_orders}  "
-            f"ready={h.ready}",
+            f"HEALTH nodes={h.total_nodes}  accepting={h.accepting_orders}  ready={h.ready}",
             flush=True,
         )
 
@@ -143,24 +140,20 @@ async def main() -> int:
         bump("balance_update")
         print(f"BAL    balance_raw={b.balance_raw}", flush=True)
 
-    def on_margin(a: MarginAlert) -> None:
-        bump("margin_alert")
-        print(
-            f"MARGIN symbol={a.symbol_id}  tier={a.tier}  ratio_bps={a.margin_ratio_bps}",
-            flush=True,
-        )
+    def on_account(a: AccountSummaryUpdate) -> None:
+        bump("account_summary")
+        if a.summary is not None:
+            print(
+                f"ACCOUNT equity={a.summary.equity}  available={a.summary.available}",
+                flush=True,
+            )
 
     def on_fund(fu: FundingRateUpdate) -> None:
         bump("funding_rate")
         print(
-            f"FUND   symbol={fu.symbol_id}  "
-            f"rate={fu.funding_rate}  last={fu.last_funding_rate}",
+            f"FUND   symbol={fu.symbol_id}  rate={fu.funding_rate}  last={fu.last_funding_rate}",
             flush=True,
         )
-
-    def on_settle(s: SettlementUpdate) -> None:
-        bump("settlement")
-        print(f"SETTLE batch={s.batch_id}  status={s.status}", flush=True)
 
     def on_lev(ls: LeverageSettings) -> None:
         bump("leverage_settings")
@@ -176,9 +169,8 @@ async def main() -> int:
     client.on_positions_snapshot(on_snap)
     client.on_system_health(on_health)
     client.on_balance_update(on_bal)
-    client.on_margin_alert(on_margin)
+    client.on_account_summary(on_account)
     client.on_funding_rate_update(on_fund)
-    client.on_settlement_update(on_settle)
     client.on_leverage_settings(on_lev)
     client.on_error(on_err)
 
@@ -208,9 +200,7 @@ async def main() -> int:
     print("Setting leverage to 1 via GodarkClient.update_leverage...")
     try:
         lev_ack = await client.update_leverage(SYMBOL, 1)
-        print(
-            f"update_leverage: success={lev_ack.success} order_id={lev_ack.order_id}"
-        )
+        print(f"update_leverage: success={lev_ack.success} order_id={lev_ack.order_id}")
     except Exception as e:
         print_order_error("update_leverage rejected", e)
 
@@ -309,9 +299,21 @@ async def main() -> int:
 
             print(f"Mass-quoting a 3-level post-only BUY ladder, mark={mark}...")
             ladder = [
-                {"side": Side.BUY, "price": post_only_price(mark, Side.BUY, steps=1), "quantity": QTY},
-                {"side": Side.BUY, "price": post_only_price(mark, Side.BUY, steps=2), "quantity": QTY},
-                {"side": Side.BUY, "price": post_only_price(mark, Side.BUY, steps=3), "quantity": QTY},
+                {
+                    "side": Side.BUY,
+                    "price": post_only_price(mark, Side.BUY, steps=1),
+                    "quantity": QTY,
+                },
+                {
+                    "side": Side.BUY,
+                    "price": post_only_price(mark, Side.BUY, steps=2),
+                    "quantity": QTY,
+                },
+                {
+                    "side": Side.BUY,
+                    "price": post_only_price(mark, Side.BUY, steps=3),
+                    "quantity": QTY,
+                },
             ]
             mq = await client.mass_quote(SYMBOL, ladder, post_only=True)
             print(f"Mass quote: success={mq.success} sequence={mq.sequence} legs={len(mq.results)}")
@@ -364,8 +366,8 @@ async def main() -> int:
         "  Callback push counts:",
         f"orders={counts['order_update']} positions={counts['position_update']} "
         f"snapshots={counts['positions_snapshot']} health={counts['system_health']} "
-        f"balance={counts['balance_update']} margin={counts['margin_alert']} "
-        f"funding={counts['funding_rate']} settle={counts['settlement']} "
+        f"balance={counts['balance_update']} account={counts['account_summary']} "
+        f"funding={counts['funding_rate']} "
         f"leverage={counts['leverage_settings']}",
         flush=True,
     )

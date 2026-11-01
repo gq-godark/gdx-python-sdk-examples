@@ -54,11 +54,11 @@ if [[ "$VENDORED_REF" != "$SDK_HEAD" ]]; then
   echo "       run: bash scripts/refresh_sdk.sh $SDK_DIR" >&2
   exit 1
 fi
-if [[ -n "$(git -C "$SDK_DIR" status --porcelain -- src/godark shared/symbols.json)" ]]; then
-  echo "error: SDK at $SDK_DIR has uncommitted changes under src/godark or shared/" >&2
+if [[ -n "$(git -C "$SDK_DIR" status --porcelain -- src/godark)" ]]; then
+  echo "error: SDK at $SDK_DIR has uncommitted changes under src/godark" >&2
   exit 1
 fi
-if ! diff -r -q -x __pycache__ -x '*.pyc' -x symbols.json \
+if ! diff -r -q -x __pycache__ -x '*.pyc' \
   "$REPO_ROOT/sdk/godark" "$SDK_DIR/src/godark" >/dev/null; then
   echo "error: sdk/godark differs from $SDK_DIR/src/godark at $SDK_HEAD" >&2
   echo "       run: bash scripts/refresh_sdk.sh $SDK_DIR" >&2

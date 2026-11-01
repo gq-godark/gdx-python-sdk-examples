@@ -116,7 +116,8 @@ class OrderUpdate:
     order_id: str
     account: str
     symbol_id: int
-    side: Side
+    #: ``None`` when the wire side is unspecified or unknown to this SDK.
+    side: Side | None
     #: ``None`` when the wire status is unspecified or unknown to this SDK.
     status: OrderStatus | None
     #: ``None`` when the wire update type is unspecified or unknown to this SDK.
@@ -156,7 +157,7 @@ class OrderUpdate:
 class PositionUpdate:
     account: str
     symbol_id: int
-    side: Side
+    side: Side | None
     update_type: PositionUpdateType
     size: str
     entry_price: str
@@ -177,7 +178,8 @@ class PositionsSnapshotSource(str, Enum):
 @dataclass(frozen=True)
 class PositionRow:
     symbol_id: int
-    side: Side
+    #: ``None`` when the wire side is unspecified or unknown to this SDK.
+    side: Side | None
     size: str
     entry_price: str
     leverage: int
@@ -222,19 +224,6 @@ class BalanceUpdate:
 
 
 @dataclass(frozen=True)
-class MarginAlert:
-    owner: str
-    symbol_id: int
-    tier: int
-    margin_ratio_bps: int
-    mark_price: str
-    liquidation_price: str
-    ts: int
-    state_version: int
-    recovered: bool
-
-
-@dataclass(frozen=True)
 class AccountSummary:
     """Account totals from the sequencer risk engine (decimal strings, 8dp)."""
 
@@ -267,44 +256,6 @@ class FundingRateUpdate:
     funding_rate: str
     timestamp: int
     last_funding_rate: str
-
-
-class SettlementBatchStatus(str, Enum):
-    UNSPECIFIED = "UNSPECIFIED"
-    SUBMITTED = "SUBMITTED"
-    CONFIRMED = "CONFIRMED"
-    FAILED = "FAILED"
-
-
-@dataclass(frozen=True)
-class SettlementUpdate:
-    batch_id: int
-    status: SettlementBatchStatus
-    tx_signature: str
-    timestamp: int
-    affected_user_uuids: tuple[str, ...]
-
-
-@dataclass(frozen=True)
-class MeProfile:
-    """REST profile snapshot from ``GET /api/v1/auth/me``."""
-
-    id: str
-    dynamic_user_id: str
-    email: str
-    wallet_address: str
-    referral_code: str
-    tier: str
-
-
-@dataclass(frozen=True)
-class Balance:
-    """Shielded-pool balance snapshot from ``GET /api/v1/shielded-pool/balances/{owner}``."""
-
-    wallet_usdt_raw: int
-    pending_deposits_raw: int
-    shielded_balance_raw: int
-    wallet_usdt_ui: float
 
 
 @dataclass(frozen=True)
@@ -386,6 +337,16 @@ class OpenOrdersSnapshot:
     rows: tuple[OpenOrderRow, ...]
     server_timestamp: int = 0
     correlation_id: int = 0
+
+
+@dataclass(frozen=True)
+class BalanceAndPositionPush:
+    """Atomic fill / settlement / liquidation push: new balance and positions."""
+
+    event_type: str
+    server_timestamp: int
+    balance: BalanceUpdate | None = None
+    positions: PositionsSnapshot | None = None
 
 
 @dataclass(frozen=True)

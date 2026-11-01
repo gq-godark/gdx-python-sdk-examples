@@ -1,0 +1,11 @@
+# Same rules as gdx-python-sdk.
+line-length = 100
+target-version = "py310"
+extend-exclude = ["sdk"]
+
+[lint]
+select = ["E", "F", "I", "B", "UP", "SIM"]
+ignore = ["E501"]
+
+[lint.isort]
+known-first-party = ["godark"]

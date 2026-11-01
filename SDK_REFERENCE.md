@@ -180,9 +180,8 @@ other push the sequencer can emit on the trading WebSocket:
 client.on_positions_snapshot(on_snapshot)
 client.on_system_health(on_health)
 client.on_balance_update(on_balance)
-client.on_margin_alert(on_margin)
+client.on_account_summary(on_account)
 client.on_funding_rate_update(on_funding)
-client.on_settlement_update(on_settle)
 ```
 
 | Registrar | Payload |
@@ -192,9 +191,7 @@ client.on_settlement_update(on_settle)
 | `on_positions_snapshot(cb)` | `PositionsSnapshot` |
 | `on_system_health(cb)` | `SystemHealthUpdate` |
 | `on_balance_update(cb)` | `BalanceUpdate` |
-| `on_margin_alert(cb)` | `MarginAlert` |
 | `on_funding_rate_update(cb)` | `FundingRateUpdate` |
-| `on_settlement_update(cb)` | `SettlementUpdate` |
 | `on_account_summary(cb)` | `AccountSummaryUpdate` |
 | `on_reconnect(cb)` | `()` (no payload) |
 | `on_error(cb)` | `BaseException` (non-fatal decrypt / parse / push-routing errors) |
@@ -218,10 +215,8 @@ async for u in client.order_updates():
 | `positions_snapshots()` | `PositionsSnapshot` |
 | `system_health_updates()` | `SystemHealthUpdate` |
 | `balance_updates()` | `BalanceUpdate` |
-| `margin_alerts()` | `MarginAlert` |
 | `account_summary_updates()` | `AccountSummaryUpdate` |
 | `funding_rate_updates()` | `FundingRateUpdate` |
-| `settlement_updates()` | `SettlementUpdate` |
 
 Each push has a single bounded `asyncio.Queue` of size `stream_buffer_size`
 (default 256). On overflow the **oldest** item is dropped and a warning is
@@ -235,10 +230,8 @@ matching `on_*` callback fire for the same item.
 | `PositionsSnapshot` | `rows: tuple[PositionRow, …]` (`symbol_id, side, size, entry_price, leverage, mark_price, unrealized_pnl, notional, mark_publish_time_sec`), `source` (`INITIAL` / `PERIODIC` / `EVENT`), `server_timestamp`, `as_of_tx` | Hydrate the open-positions table on connect; refresh every ~5s |
 | `AccountSummaryUpdate` | `account`, `server_timestamp`, `summary: AccountSummary \| None`, `as_of_tx` | Show account totals. `summary is None` means the totals are not known yet (not zeros) |
 | `SystemHealthUpdate` | `total_nodes`, `accepting_orders`, `ready`, `degraded`, `exhausted`, `warming`, `draining`, `waiting` | Display node-cluster status; pause submissions if `accepting_orders is False` |
-| `BalanceUpdate` | `balance_raw` (raw lamports-style integer), `timestamp` | Refresh wallet/equity widget after each fill or settlement |
-| `MarginAlert` | `owner`, `symbol_id`, `tier`, `margin_ratio_bps`, `mark_price`, `liquidation_price`, `recovered`, `state_version`, `ts` | Show / clear the margin-tier banner per `(owner, symbol_id)` |
+| `BalanceUpdate` | `balance_raw` (raw lamports-style integer), `timestamp` | Refresh wallet/equity widget after each fill or settlement (delivered from the `balance_and_position` push) |
 | `FundingRateUpdate` | `symbol_id`, `funding_rate`, `last_funding_rate`, `timestamp` | Update funding ticker / book metadata |
-| `SettlementUpdate` | `batch_id`, `status` (`SettlementBatchStatus`: `SUBMITTED` / `CONFIRMED` / `FAILED`), `tx_signature`, `affected_user_uuids: tuple[str, …]` | Reconcile settled batches, surface Solana tx links |
 
 ### Concurrency rule
 
@@ -323,8 +316,7 @@ Get Order result: `order_id`, `symbol_id`, `side`, `order_type`, `status`,
 
 ### Other push payloads
 
-`SystemHealthUpdate`, `BalanceUpdate`, `MarginAlert`, `FundingRateUpdate`,
-`SettlementUpdate` — fields listed in the *Push-payload reference* table above.
+`SystemHealthUpdate`, `BalanceUpdate`, `AccountSummaryUpdate`, `FundingRateUpdate` — fields listed in the *Push-payload reference* table above.
 
 ### UnknownSequencerPush
 
@@ -348,9 +340,8 @@ name (e.g. `Side.SELL == "SELL"`, `str(OrderType.LIMIT) == "OrderType.LIMIT"`,
 An unknown wire status decodes to `None` on `OrderUpdate` (empty string on
 `OrderRow`) and is neither live nor terminal.
 - `PositionUpdateType`: `SNAPSHOT`, `OPEN`, `INCREASE`, `DECREASE`, `CLOSE`, `FUNDING_APPLIED`
-- `CancelReason`: `USER_REQUESTED`, `IOC_REMAINDER`, `FOK_NOT_FILLED`, `EXPIRED`, `SYSTEM`, `ADL`, `LIQUIDATED_CANCELED`, `MARGIN_CANCELED`, `REDUCE_ONLY`, `STP_EXPIRE_TAKER`, `STP_CANCEL_RESTING`
+- `CancelReason`: `USER_REQUESTED`, `IOC_REMAINDER`, `FOK_NOT_FILLED`, `EXPIRED`, `SYSTEM`, `ADL`, `LIQUIDATED_CANCELED`, `MARGIN_CANCELED`, `REDUCE_ONLY`, `STP_EXPIRE_TAKER`, `STP_CANCEL_RESTING`, `MIN_FILL_REMAINDER`
 - `PositionsSnapshotSource`: `UNSPECIFIED`, `INITIAL`, `PERIODIC`, `EVENT`
-- `SettlementBatchStatus`: `UNSPECIFIED`, `SUBMITTED`, `CONFIRMED`, `FAILED`
 
 `PlaceOrderOptions` (`options` on `place_order`) includes `reduce_only`, `post_only`, `stp_mode`, `peg_offset_bps`, `trigger_price`, `take_profit_price`, `stop_loss_price`, `slippage_bps`, and `quote_notional`. `trigger_price`, `take_profit_price`, `stop_loss_price`, and `quote_notional` are decimal strings; `int` / `float` / `bool` raise `TypeError`. `slippage_bps` applies only to `MARKET` and `STOP_MARKET` (integer basis points). Omit it to use the venue max walk cap. Use `quote_notional` instead of `quantity` for quote-sized orders; exactly one size intent is required. `PEG` pegs to the Pyth oracle mark and is not a post-only order.
 
@@ -364,7 +355,7 @@ built-in `Exception`):
 ```text
 GodarkError
 ├── AuthenticationError   # API key / handshake auth failed
-├── SessionError          # HPKE setup handshake or rekey failed
+├── SessionError          # HPKE setup handshake failed (also after `session_invalidated`)
 ├── OrderError            # sequencer rejected the order; carries .error_code
 ├── ConnectionError       # WebSocket transport / not-connected guard
 ├── EncryptionError       # AES-GCM encryption / decryption failed
@@ -425,7 +416,6 @@ from godark import GodarkClient, OrderType, Side, TimeInForce
 sdk/
 ├── pyproject.toml            # Hatch metadata (websockets, cryptography, protobuf, httpx)
 ├── README.md
-├── shared/symbols.json
 └── godark/
     ├── __init__.py           # public re-exports
     ├── client.py             # GodarkClient: pushes + HPKE encrypted trading
@@ -480,7 +470,6 @@ await client.place_order(
 `client_order_id` on this call is sealed inside the encrypted place. The sequencer owns the live mapping. Query by that id before retrying an unknown place.
 
 After `connect()`, `account` and `account_str` expose the canonical base58
-account. The constructor's `user_uuid=` argument and `user_uuid` property are
-deprecated compatibility aliases only; new integrations should use `account=`.
+account. Pass `account=` (or `GODARK_ACCOUNT`) when the edge does not return one.
 `full_trader_rest.py` demonstrates encrypted snapshots and place/modify/cancel.
 Read positions with `get_positions()` after `connect()`.

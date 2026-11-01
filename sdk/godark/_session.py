@@ -4,6 +4,10 @@ from __future__ import annotations
 
 from ._hpke import TAG_LEN, SealedSession, nonce_from_u64, setup_session
 
+#: Anti-replay window for sequencer push nonces. A nonce already seen, or more
+#: than this far below the highest nonce seen, is refused. Memory stays bounded.
+REPLAY_WINDOW = 4096
+
 
 class CryptoSession:
     """Per-connection HPKE sealed session."""
@@ -14,7 +18,8 @@ class CryptoSession:
         self._pending_conn_id = 0
         self._send_counter = 1
         self._conn_id = 0
-        self._seen_recv_nonces: set[int] = set()
+        self._recv_high = 0
+        self._recv_seen: set[int] = set()
 
     @property
     def is_established(self) -> bool:
@@ -54,7 +59,8 @@ class CryptoSession:
         self._pending_sealed = None
         self._pending_conn_id = 0
         self._send_counter = 1
-        self._seen_recv_nonces.clear()
+        self._recv_high = 0
+        self._recv_seen.clear()
 
     def abort_setup(self) -> None:
         """Discard a pending HPKE setup (timeout, rejection, or mismatch)."""
@@ -84,10 +90,15 @@ class CryptoSession:
     def decrypt_push(self, nonce: int, aad: bytes, ciphertext: bytes) -> bytes:
         """Decrypt an encrypted_push from the sequencer."""
         sealed = self._require_sealed()
-        if nonce in self._seen_recv_nonces:
-            raise ValueError(f"replay detected: push nonce {nonce} already seen")
+        if nonce in self._recv_seen or nonce <= self._recv_high - REPLAY_WINDOW:
+            raise ValueError(f"replay detected: push nonce {nonce} already seen or too old")
         pt = sealed.open_s2c(nonce_from_u64(nonce), aad, ciphertext)
-        self._seen_recv_nonces.add(nonce)
+        self._recv_seen.add(nonce)
+        if nonce > self._recv_high:
+            self._recv_high = nonce
+        if len(self._recv_seen) > 2 * REPLAY_WINDOW:
+            floor = self._recv_high - REPLAY_WINDOW
+            self._recv_seen = {n for n in self._recv_seen if n > floor}
         return pt
 
     @staticmethod
@@ -102,7 +113,8 @@ class CryptoSession:
         self._pending_conn_id = 0
         self._send_counter = 1
         self._conn_id = 0
-        self._seen_recv_nonces.clear()
+        self._recv_high = 0
+        self._recv_seen.clear()
 
     def _require_sealed(self) -> SealedSession:
         if self._sealed is None:

@@ -25,7 +25,6 @@ from .enums import (  # noqa: E402
     _ORDER_TYPE_FROM_PROTO,
     _ORDER_TYPE_TO_PROTO,
     _ORDER_UPDATE_TYPE_FROM_PROTO,
-    _REQUEST_TYPE_TO_PROTO,
     _RESPONSE_MESSAGE_TYPE_TO_PROTO,
     _SIDE_FROM_PROTO,
     _SIDE_TO_PROTO,
@@ -33,6 +32,7 @@ from .enums import (  # noqa: E402
     _TIME_IN_FORCE_FROM_PROTO,
     _TIME_IN_FORCE_TO_PROTO,
     Side,
+    header_symbol_for,
 )
 
 # Offline-safe defaults when callers omit instrument scale (unit tests).
@@ -40,6 +40,7 @@ _DEFAULT_SCALE = InstrumentDecimals(price_decimals=8, quantity_decimals=8)
 from .types import (  # noqa: E402
     AccountSummary,
     AccountSummaryUpdate,
+    BalanceAndPositionPush,
     BalanceUpdate,
     FundingRateUpdate,
     LeverageSetting,
@@ -93,95 +94,9 @@ def response_correlation_id_bytes(value: Any) -> bytes:
         return b""
 
 
-# Legacy NodeResponse oneof field numbers (pre hotpath-edge-frames REST replies).
-_LEGACY_NODE_RESPONSE_FIELD_NUM: dict[str, int] = {
-    "ack": 1,
-    "fill": 2,
-    "open_orders_snapshot": 3,
-    "node_ready": 4,
-    "mass_quote_ack": 5,
-    "batch_cancel_ack": 6,
-    "batch_modify_ack": 7,
-    "positions_snapshot": 8,
-    "account_summary_update": 9,
-    "cancel_all_ack": 10,
-    "close_all_ack": 11,
-    "reverse_ack": 12,
-}
-_LEGACY_NODE_RESPONSE_FIELD_NAME: dict[int, str] = {
-    v: k for k, v in _LEGACY_NODE_RESPONSE_FIELD_NUM.items()
-}
-
-
-def _read_varint(data: bytes, i: int) -> tuple[int, int]:
-    shift = 0
-    result = 0
-    while i < len(data):
-        b = data[i]
-        i += 1
-        result |= (b & 0x7F) << shift
-        if not (b & 0x80):
-            return result, i
-        shift += 7
-        if shift >= 64:
-            raise ValueError("varint overflow")
-    raise ValueError("truncated varint")
-
-
-def _write_varint(value: int) -> bytes:
-    out = bytearray()
-    while True:
-        b = value & 0x7F
-        value >>= 7
-        if value:
-            out.append(b | 0x80)
-        else:
-            out.append(b)
-            break
-    return bytes(out)
-
-
-def wrap_legacy_node_response(variant: str, inner: bytes) -> bytes:
-    """Wrap ``inner`` as a legacy ``NodeResponse`` oneof (test / mock helper)."""
-    field_num = _LEGACY_NODE_RESPONSE_FIELD_NUM[variant]
-    tag = (field_num << 3) | 2
-    return bytes([tag]) + _write_varint(len(inner)) + inner
-
-
-def _unwrap_legacy_node_response(data: bytes) -> tuple[str, bytes] | None:
-    """If ``data`` is a legacy ``NodeResponse`` wrapper, return ``(variant, inner)``."""
-    if not data:
-        return None
-    tag = data[0]
-    wire_type = tag & 0x07
-    field_num = tag >> 3
-    variant = _LEGACY_NODE_RESPONSE_FIELD_NAME.get(field_num)
-    if variant is None or wire_type != 2:
-        return None
-    try:
-        length, i = _read_varint(data, 1)
-    except ValueError:
-        return None
-    end = i + length
-    if end != len(data):
-        return None
-    return variant, data[i:end]
-
-
 def _resolve_rest_payload(data: bytes, expected: str | None = None) -> tuple[str, bytes]:
-    """Return ``(variant, payload_bytes)`` for REST HPKE plaintext.
-
-    A bare ``GetOrderReply`` starts with length-delimited field 2, which is also
-    the legacy ``NodeResponse`` fill slot. Do not unwrap that collision.
-    """
-    if expected == "get_order":
-        return expected, data
-    unwrapped = _unwrap_legacy_node_response(data)
-    if unwrapped is not None:
-        return unwrapped
-    if expected:
-        return expected, data
-    return "ack", data
+    """Return ``(variant, payload)``. The cleartext ``message_type`` names the body."""
+    return (expected or "ack"), data
 
 
 def _parse_snapshot_variant(
@@ -265,12 +180,10 @@ def build_place_order_proto(
     expiry_time: int | None = None,
     correlation_id_bytes: bytes | None = None,
     options: PlaceOrderOptions | None = None,
-    timestamp: int = 0,
     scale: InstrumentDecimals | None = None,
     client_order_id: str | None = None,
 ) -> bytes:
     """Build a bare PlaceOrderInput for HPKE sealing; return serialized bytes."""
-    del timestamp  # legacy param; PlaceOrderInput no longer carries timestamp
     scale = scale or _DEFAULT_SCALE
     opts = options or PlaceOrderOptions()
     if (quantity is None) == (opts.quote_notional is None):
@@ -280,6 +193,8 @@ def build_place_order_proto(
             raise ValueError("aon requires base quantity, not quote_notional")
         min_fill_size = quantity
     stp = opts.stp_mode.value if hasattr(opts.stp_mode, "value") else str(opts.stp_mode)
+    if stp not in _STP_MODE_TO_PROTO:
+        raise ValueError(f"unknown stp_mode {stp!r}; use one of {sorted(_STP_MODE_TO_PROTO)}")
     place = sequencer_pb2.PlaceOrderInput(
         symbol_id=symbol_id,
         side=_SIDE_TO_PROTO[side if isinstance(side, str) else side.value],
@@ -290,7 +205,7 @@ def build_place_order_proto(
             time_in_force if isinstance(time_in_force, str) else time_in_force.value
         ],
         account=account,
-        stp_mode=_STP_MODE_TO_PROTO.get(stp, 0),
+        stp_mode=_STP_MODE_TO_PROTO[stp],
         reduce_only=opts.reduce_only,
         post_only=opts.post_only,
     )
@@ -452,7 +367,9 @@ def build_update_leverage_proto(
     correlation_id_bytes: bytes = b"",
 ) -> bytes:
     """Build a bare UpdateLeverageRequest for HPKE sealing; return serialized bytes."""
-    lev = max(1, int(leverage))
+    if isinstance(leverage, bool) or not isinstance(leverage, int) or leverage < 1:
+        raise ValueError(f"leverage must be an int >= 1, got {leverage!r}")
+    lev = leverage
     update = sequencer_pb2.UpdateLeverageRequest(
         account=account,
         symbol_id=symbol_id,
@@ -563,7 +480,6 @@ def build_mass_quote_proto(
     account: bytes,
     legs: list[dict[str, Any]],
     correlation_id_bytes: bytes | None = None,
-    leverage: int = 1,
     post_only: bool | None = None,
     scale: InstrumentDecimals | None = None,
 ) -> bytes:
@@ -580,7 +496,6 @@ def build_mass_quote_proto(
 
     Raises ``ValueError`` if ``legs`` is empty or has more than 20 entries.
     """
-    del leverage  # legacy param; MassQuoteInput no longer carries leverage
     scale = scale or _DEFAULT_SCALE
     if not legs:
         raise ValueError("mass quote requires at least one leg")
@@ -697,26 +612,30 @@ def build_batch_modify_proto(
     return bm.SerializeToString()
 
 
-def build_order_header_aad(
+def build_request_header_aad(
     account: bytes,
-    symbol_id: int,
+    symbol_id: int | None,
     request_type_str: str,
     nonce: int,
     body_length: int,
     correlation_id: bytes = b"",
     conn_id: int = 0,
 ) -> bytes:
-    """Create an OrderHeader proto and serialize it (used as AES-GCM AAD)."""
-    header = edge_pb2.OrderHeader(
+    """Serialized ``RequestHeader`` (the AES-GCM AAD) for a request.
+
+    The partition key is checked by :func:`godark.enums.header_symbol_for`.
+    """
+    from ._wire import build_request_header
+
+    return build_request_header(
         account=account,
-        symbol_id=symbol_id,
-        request_type=_REQUEST_TYPE_TO_PROTO[request_type_str],
+        symbol_id=header_symbol_for(request_type_str, symbol_id),
+        request_type_str=request_type_str,
         nonce=nonce,
         body_length=body_length,
         correlation_id=correlation_id,
         conn_id=conn_id,
-    )
-    return header.SerializeToString()
+    ).SerializeToString()
 
 
 def build_response_header_aad(
@@ -784,27 +703,10 @@ def _parse_ack_message(msg: sequencer_pb2.AckMessage) -> dict[str, Any]:
 
 
 def parse_node_response(data: bytes) -> dict[str, Any]:
-    """Decode REST/WS ack (or fill) plaintext into a plain dict."""
-    variant, payload = _resolve_rest_payload(data, "ack")
-    if variant == "ack":
-        msg = sequencer_pb2.AckMessage()
-        msg.ParseFromString(payload)
-        return _parse_ack_message(msg)
-    if variant == "fill":
-        fill = sequencer_pb2.TradeMessage()
-        fill.ParseFromString(payload)
-        return {
-            "type": "fill",
-            "trade_id": fill.trade_id,
-            "taker_order_id": fill.taker_order_id,
-            "maker_order_id": fill.maker_order_id,
-            "symbol_id": fill.symbol_id,
-            "timestamp": fill.timestamp,
-            "correlation_id": fill.correlation_id,
-        }
-    if variant == "tpsl_ack":
-        return parse_tpsl_ack(data)
-    return {"type": variant or "unknown"}
+    """Decode an encrypted ``AckMessage`` body into a plain dict."""
+    msg = sequencer_pb2.AckMessage()
+    msg.ParseFromString(data)
+    return _parse_ack_message(msg)
 
 
 def parse_tpsl_ack(data: bytes) -> dict[str, Any]:
@@ -839,7 +741,7 @@ _MASS_QUOTE_LEG_STATUS_FROM_PROTO: dict[int, str] = {
 
 
 def parse_mass_quote_ack(data: bytes) -> dict[str, Any]:
-    """Decode a MassQuoteAck (legacy NodeResponse wrapper or direct message)."""
+    """Decode a ``MassQuoteAck`` body."""
     variant, payload = _resolve_rest_payload(data, "mass_quote_ack")
     if variant != "mass_quote_ack":
         return {"type": variant or "unknown"}
@@ -878,7 +780,7 @@ def _add_whole_request_reject(out: dict[str, Any], ack: Any) -> None:
 
 
 def parse_batch_cancel_ack(data: bytes) -> dict[str, Any]:
-    """Decode a BatchCancelAck (legacy NodeResponse wrapper or direct message)."""
+    """Decode a ``BatchCancelAck`` body."""
     variant, payload = _resolve_rest_payload(data, "batch_cancel_ack")
     if variant != "batch_cancel_ack":
         return {"type": variant or "unknown"}
@@ -906,7 +808,7 @@ def parse_batch_cancel_ack(data: bytes) -> dict[str, Any]:
 
 
 def parse_batch_modify_ack(data: bytes) -> dict[str, Any]:
-    """Decode a BatchModifyAck (legacy NodeResponse wrapper or direct message)."""
+    """Decode a ``BatchModifyAck`` body."""
     variant, payload = _resolve_rest_payload(data, "batch_modify_ack")
     if variant != "batch_modify_ack":
         return {"type": variant or "unknown"}
@@ -952,7 +854,7 @@ def _parse_count_ack_message(
 
 
 def parse_cancel_all_ack(data: bytes) -> dict[str, Any]:
-    """Decode a CancelAllAck (legacy NodeResponse wrapper or direct message)."""
+    """Decode a ``CancelAllAck`` body."""
     variant, payload = _resolve_rest_payload(data, "cancel_all_ack")
     if variant != "cancel_all_ack":
         return {"type": variant or "unknown"}
@@ -964,7 +866,7 @@ def parse_cancel_all_ack(data: bytes) -> dict[str, Any]:
 
 
 def parse_close_all_ack(data: bytes) -> dict[str, Any]:
-    """Decode a CloseAllAck (legacy NodeResponse wrapper or direct message)."""
+    """Decode a ``CloseAllAck`` body."""
     variant, payload = _resolve_rest_payload(data, "close_all_ack")
     if variant != "close_all_ack":
         return {"type": variant or "unknown"}
@@ -976,7 +878,7 @@ def parse_close_all_ack(data: bytes) -> dict[str, Any]:
 
 
 def parse_reverse_ack(data: bytes) -> dict[str, Any]:
-    """Decode a ReverseAck (legacy NodeResponse wrapper or direct message)."""
+    """Decode a ``ReverseAck`` body."""
     variant, payload = _resolve_rest_payload(data, "reverse_ack")
     if variant != "reverse_ack":
         return {"type": variant or "unknown"}
@@ -1039,13 +941,11 @@ def parse_order_update_proto(data: bytes) -> OrderUpdate:
     if msg.HasField("trading_fee"):
         trading_fee = str(msg.trading_fee)
 
-    from .enums import Side
-
     return OrderUpdate(
         order_id=str(msg.order_id),
         account=_account_bytes_to_str(msg.account),
         symbol_id=int(msg.symbol_id),
-        side=_SIDE_FROM_PROTO.get(msg.side, Side.BUY),
+        side=_SIDE_FROM_PROTO.get(msg.side),
         status=_ORDER_STATUS_FROM_PROTO.get(msg.order_status),
         update_type=_ORDER_UPDATE_TYPE_FROM_PROTO.get(msg.message_type),
         price=msg.price,
@@ -1083,15 +983,13 @@ def _parse_positions_snapshot_source(value: int) -> PositionsSnapshotSource:
 
 
 def parse_position_row_proto(row: sequencer_pb2.PositionRow) -> PositionRow:
-    from .enums import Side
-
     mark_price = str(row.mark_price) if row.HasField("mark_price") else None
     unrealized = str(row.unrealized_pnl) if row.HasField("unrealized_pnl") else None
     notional = str(row.notional) if row.HasField("notional") else None
     mpts = int(row.mark_publish_time_sec) if row.HasField("mark_publish_time_sec") else None
     return PositionRow(
         symbol_id=int(row.symbol_id),
-        side=_SIDE_FROM_PROTO.get(row.side, Side.BUY),
+        side=_SIDE_FROM_PROTO.get(row.side),
         size=row.size,
         entry_price=row.entry_price,
         leverage=int(row.leverage),
@@ -1114,6 +1012,7 @@ _CLOSE_REASON_FROM_PROTO = {
     3: "STOP_LOSS",
     4: "ADL",
     5: "LIQUIDATION",
+    6: "WIND_DOWN",
 }
 
 
@@ -1233,32 +1132,10 @@ def parse_open_orders_snapshot_proto(msg: sequencer_pb2.OpenOrdersSnapshot) -> O
 
 
 def parse_open_orders_snapshot(data: bytes) -> OpenOrdersSnapshot:
-    """Decode ``open_orders_snapshot`` wire (legacy NodeResponse or direct message).
-
-    Used by the WS client: plaintext is the bare ``OpenOrdersSnapshot`` (or a
-    legacy ``NodeResponse`` wrapper). Dispatch by cleartext ``message_type``;
-    do not parse a ``SequencerToEdgeMessage`` envelope.
-    """
-    variant, payload = _resolve_rest_payload(data, "open_orders_snapshot")
-    expected = "open_orders_snapshot"
-    err: Exception | None = None
-    if variant == expected:
-        try:
-            msg = sequencer_pb2.OpenOrdersSnapshot()
-            msg.ParseFromString(payload)
-            return parse_open_orders_snapshot_proto(msg)
-        except Exception as exc:
-            err = exc
-    if variant != expected:
-        try:
-            msg = sequencer_pb2.OpenOrdersSnapshot()
-            msg.ParseFromString(data)
-            return parse_open_orders_snapshot_proto(msg)
-        except Exception:
-            pass
-    if err is not None:
-        raise err
-    raise ValueError(f"payload is not an open_orders_snapshot (got {variant!r})")
+    """Decode a bare ``OpenOrdersSnapshot`` body (cleartext ``message_type`` dispatch)."""
+    msg = sequencer_pb2.OpenOrdersSnapshot()
+    msg.ParseFromString(data)
+    return parse_open_orders_snapshot_proto(msg)
 
 
 def parse_account_summary_update_proto(
@@ -1338,24 +1215,12 @@ def parse_balance_update_proto(msg: sequencer_pb2.BalanceUpdateMessage) -> Balan
     )
 
 
-def parse_funding_rate_update_proto(
-    msg: sequencer_pb2.FundingRateUpdateMessage,
-) -> FundingRateUpdate:
-    return FundingRateUpdate(
-        symbol_id=int(msg.symbol_id),
-        funding_rate=msg.funding_rate,
-        timestamp=int(msg.timestamp),
-        last_funding_rate=msg.last_funding_rate,
-    )
-
-
 SequencerPush: TypeAlias = (
     OrderUpdate
     | PositionUpdate
     | PositionsSnapshot
     | SystemHealthUpdate
-    | BalanceUpdate
-    | FundingRateUpdate
+    | BalanceAndPositionPush
     | LeverageSettings
     | AccountSummaryUpdate
     | UnknownSequencerPush
@@ -1458,14 +1323,17 @@ def parse_sequencer_to_edge_message(data: bytes, message_type: str | None = None
         msg = health_pb2.HealthReport()
         msg.ParseFromString(data)
         return parse_system_health_proto(msg)
-    if mt in ("balance_update", "balance_and_position"):
-        msg = sequencer_pb2.BalanceUpdateMessage()
+    if mt == "balance_and_position":
+        msg = sequencer_pb2.BalanceAndPosition()
         msg.ParseFromString(data)
-        return parse_balance_update_proto(msg)
-    if mt == "funding_rate_update":
-        msg = sequencer_pb2.FundingRateUpdateMessage()
-        msg.ParseFromString(data)
-        return parse_funding_rate_update_proto(msg)
+        return BalanceAndPositionPush(
+            event_type=msg.event_type,
+            server_timestamp=msg.server_timestamp,
+            balance=parse_balance_update_proto(msg.bal_data) if msg.HasField("bal_data") else None,
+            positions=parse_positions_snapshot_proto(msg.pos_data)
+            if msg.HasField("pos_data")
+            else None,
+        )
     if mt == "leverage_settings":
         msg = sequencer_pb2.LeverageSettings()
         msg.ParseFromString(data)

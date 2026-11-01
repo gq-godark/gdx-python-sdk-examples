@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from decimal import Decimal, InvalidOperation
 
-__all__ = ["format_decimal", "parse_decimal", "parse_decimal_required"]
+__all__ = ["format_decimal", "parse_decimal"]
 
 
 def _require_decimal_str(value: object) -> str:
@@ -87,11 +87,3 @@ def parse_decimal(value: str | None) -> str | None:
     if not d.is_finite():
         raise ValueError(f"not a finite number: {value!r}")
     return s
-
-
-def parse_decimal_required(value: str) -> str:
-    """Like :func:`parse_decimal` but empty/None raises."""
-    out = parse_decimal(value)
-    if out is None:
-        raise ValueError(f"not a decimal number: {value!r}")
-    return out

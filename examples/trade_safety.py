@@ -8,9 +8,10 @@ carries one, or from public open-interest notionals on the SDK.
 from __future__ import annotations
 
 import asyncio
-from decimal import Decimal, ROUND_CEILING, ROUND_DOWN, ROUND_FLOOR
+from decimal import ROUND_CEILING, ROUND_DOWN, ROUND_FLOOR, Decimal
 
 from dotenv import get_first
+
 from godark import (
     GodarkClient,
     GodarkRestClient,
