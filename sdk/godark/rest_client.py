@@ -452,8 +452,8 @@ class GodarkRestClient:
             _proto.build_get_account_proto,
             "/api/v1/account",
         )
-        if variant != "account_summary_update":
-            raise OrderError(f"expected account_summary_update, got {variant}")
+        if variant != "account_update":
+            raise OrderError(f"expected account_update, got {variant}")
         return parsed
 
     async def get_time(self) -> dict[str, Any]:

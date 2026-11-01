@@ -103,11 +103,10 @@ def _parse_snapshot_variant(
         msg = sequencer_pb2.PositionsSnapshot()
         msg.ParseFromString(payload)
         return "positions_snapshot", parse_positions_snapshot_proto(msg)
-    # Core names type 7 "account_update" on the wire.
-    if variant in ("account_summary_update", "account_update"):
+    if variant == "account_update":
         msg = sequencer_pb2.AccountSummaryUpdate()
         msg.ParseFromString(payload)
-        return "account_summary_update", parse_account_summary_update_proto(msg)
+        return "account_update", parse_account_summary_update_proto(msg)
     if variant == "get_order":
         msg = sequencer_pb2.GetOrderReply()
         msg.ParseFromString(payload)
@@ -1096,6 +1095,49 @@ def parse_get_order_reply_proto(msg: sequencer_pb2.GetOrderReply) -> OrderRow | 
     return parse_order_row_proto(msg.order)
 
 
+def _open_order_row_from_proto(r: sequencer_pb2.OpenOrderRow) -> OpenOrderRow:
+    return OpenOrderRow(
+        order_id=str(r.order_id),
+        symbol_id=int(r.symbol_id),
+        leverage=int(r.leverage),
+        price=str(r.price) if r.price else "",
+        quantity=str(r.quantity) if r.quantity else "",
+        remaining_qty=str(r.remaining_qty) if r.remaining_qty else "",
+        filled_qty=str(r.filled_qty) if r.filled_qty else "",
+        status=(
+            _ORDER_STATUS_FROM_PROTO[r.order_status].value
+            if r.order_status in _ORDER_STATUS_FROM_PROTO
+            else ""
+        ),
+        side=_SIDE_FROM_PROTO[r.side].value if r.side in _SIDE_FROM_PROTO else "",
+        order_type=(
+            _ORDER_TYPE_FROM_PROTO[r.order_type].value
+            if r.order_type in _ORDER_TYPE_FROM_PROTO
+            else ""
+        ),
+        time_in_force=(
+            _TIME_IN_FORCE_FROM_PROTO[r.time_in_force].value
+            if r.time_in_force in _TIME_IN_FORCE_FROM_PROTO
+            else ""
+        ),
+        timestamp=int(r.timestamp),
+        correlation_id=_correlation_id_to_int(r.correlation_id) if r.correlation_id else 0,
+        expiry_time=int(r.expiry_time) if r.HasField("expiry_time") else None,
+        reduce_only=bool(r.reduce_only),
+        post_only=bool(r.post_only),
+        take_profit=_optional_text(r, "take_profit"),
+        stop_loss=_optional_text(r, "stop_loss"),
+        tpsl_status=(
+            _TPSL_STATUS_FROM_PROTO.get(r.tpsl_status) if r.HasField("tpsl_status") else None
+        ),
+        close_reason=(
+            _CLOSE_REASON_FROM_PROTO.get(r.close_reason) if r.HasField("close_reason") else None
+        ),
+        peg_offset_bps=int(r.peg_offset_bps) if r.HasField("peg_offset_bps") else None,
+        trigger_price=_optional_text(r, "trigger_price"),
+    )
+
+
 def parse_open_orders_snapshot_proto(msg: sequencer_pb2.OpenOrdersSnapshot) -> OpenOrdersSnapshot:
     """Decode a snapshot. A refused request raises its code; it is not an empty book."""
     if msg.HasField("error_code"):
@@ -1103,29 +1145,7 @@ def parse_open_orders_snapshot_proto(msg: sequencer_pb2.OpenOrdersSnapshot) -> O
             msg.reject_text if msg.HasField("reject_text") else None, str(msg.error_code)
         )
     corr = _correlation_id_to_int(msg.correlation_id) if msg.correlation_id else 0
-    rows = tuple(
-        OpenOrderRow(
-            order_id=str(r.order_id),
-            symbol_id=int(r.symbol_id),
-            leverage=int(r.leverage),
-            price=str(r.price) if r.price else "",
-            quantity=str(r.quantity) if r.quantity else "",
-            remaining_qty=str(r.remaining_qty) if r.remaining_qty else "",
-            filled_qty=str(r.filled_qty) if r.filled_qty else "",
-            status=(
-                _ORDER_STATUS_FROM_PROTO[r.order_status].value
-                if r.order_status in _ORDER_STATUS_FROM_PROTO
-                else ""
-            ),
-            side=_SIDE_FROM_PROTO[r.side].value if r.side in _SIDE_FROM_PROTO else "",
-            order_type=(
-                _ORDER_TYPE_FROM_PROTO[r.order_type].value
-                if r.order_type in _ORDER_TYPE_FROM_PROTO
-                else ""
-            ),
-        )
-        for r in msg.rows
-    )
+    rows = tuple(_open_order_row_from_proto(r) for r in msg.rows)
     return OpenOrdersSnapshot(
         rows=rows,
         server_timestamp=int(msg.server_timestamp),
@@ -1338,7 +1358,7 @@ def parse_sequencer_to_edge_message(data: bytes, message_type: str | None = None
         msg = sequencer_pb2.LeverageSettings()
         msg.ParseFromString(data)
         return parse_leverage_settings_proto(msg)
-    if mt in ("account_summary_update", "account_update"):
+    if mt == "account_update":
         msg = sequencer_pb2.AccountSummaryUpdate()
         msg.ParseFromString(data)
         return parse_account_summary_update_proto(msg)

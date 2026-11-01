@@ -330,6 +330,18 @@ class OpenOrderRow:
     status: str = ""
     side: str = ""
     order_type: str = ""
+    time_in_force: str = ""
+    timestamp: int = 0
+    correlation_id: int = 0
+    expiry_time: int | None = None
+    reduce_only: bool = False
+    post_only: bool = False
+    take_profit: str | None = None
+    stop_loss: str | None = None
+    tpsl_status: str | None = None
+    close_reason: str | None = None
+    peg_offset_bps: int | None = None
+    trigger_price: str | None = None
 
 
 @dataclass(frozen=True)

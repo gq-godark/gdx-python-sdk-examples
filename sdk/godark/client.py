@@ -243,11 +243,10 @@ def _infer_environment_from_edge_url(edge_base: str) -> Environment:
     host = host.split(":", 1)[0]
     if host in ("127.0.0.1", "localhost") or host.endswith(".localhost"):
         return Environment.LOCALNET
-    if "devnet" in host:
-        return Environment.DEVNET
-    if "godark-dex.com" in host:
-        return Environment.TESTNET
-    return Environment.TESTNET
+    if host == "godark-dex.com" or host.endswith(".godark-dex.com"):
+        return Environment.DEVNET if "devnet" in host.split(".") else Environment.TESTNET
+    # Unknown host: no baked pin. The caller must supply the HPKE key.
+    return Environment.LOCALNET
 
 
 def _resolve_hpke_static_public_key_hex(

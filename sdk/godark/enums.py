@@ -276,7 +276,6 @@ _RESPONSE_MESSAGE_TYPE_TO_PROTO: dict[str, int] = {
     "open_orders_snapshot": 4,
     "positions_snapshot": 5,
     "balance_and_position": 6,
-    "account_summary_update": 7,
     # Core's wire name for the same type.
     "account_update": 7,
     "mass_quote_ack": 8,

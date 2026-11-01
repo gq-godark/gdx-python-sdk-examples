@@ -158,21 +158,6 @@ def _normalize_inbound_message(msg: dict[str, Any]) -> dict[str, Any]:
             return err
         if not isinstance(data, dict):
             return {"type": "error", "message": "invalid order response"}
-        # Encrypted acks (single-order "ack" or batch "*_ack") come back as a
-        # ciphertext frame the client decrypts; surface them as a push.
-        if data.get("message_type") and ("ciphertext" in data or "encrypted_body" in data):
-            ciphertext = data.get("ciphertext", data.get("encrypted_body", ""))
-            return {
-                "type": "encrypted_push",
-                "message_type": data.get("message_type"),
-                "encrypted_body": ciphertext,
-                "nonce": data.get("nonce", 0),
-                "fencing_epoch": data.get("fencing_epoch", 0),
-                "correlation_id": data.get("correlation_id"),
-                "session_seq": data.get("session_seq"),
-                "conn_id": data.get("conn_id"),
-                "wire_id": wire_id,
-            }
         # A cleartext reply only ever refuses a command; a missing flag is not a success.
         return {
             "type": "ack",
@@ -187,23 +172,6 @@ def _normalize_inbound_message(msg: dict[str, Any]) -> dict[str, Any]:
 
     if isinstance(data, dict) and data.get("event") == "session_invalidated":
         return {"type": "session_invalidated"}
-
-    if (
-        isinstance(data, dict)
-        and data.get("message_type")
-        and ("ciphertext" in data or "encrypted_body" in data)
-    ):
-        ciphertext = data.get("ciphertext", data.get("encrypted_body", ""))
-        return {
-            "type": "encrypted_push",
-            "message_type": data.get("message_type"),
-            "encrypted_body": ciphertext,
-            "nonce": data.get("nonce", 0),
-            "fencing_epoch": data.get("fencing_epoch", 0),
-            "correlation_id": data.get("correlation_id"),
-            "session_seq": data.get("session_seq"),
-            "conn_id": data.get("conn_id"),
-        }
 
     return msg
 
