@@ -124,7 +124,7 @@ async def main() -> int:
     def on_health(h: SystemHealthUpdate) -> None:
         bump("system_health")
         print(
-            f"HEALTH nodes={h.total_nodes}  accepting={h.accepting_orders}  ready={h.ready}",
+            f"HEALTH component={h.component_id}  state={h.state}  serving={h.serving}  cause={h.cause}",
             flush=True,
         )
 
@@ -355,7 +355,7 @@ async def main() -> int:
     print("  Session complete")
     print(
         "  Callback push counts:",
-        f"orders={counts['order_update']} positions={counts['position_update']} "
+        f"orders={counts['order_update']} "
         f"snapshots={counts['positions_snapshot']} health={counts['system_health']} "
         f"balance={counts['balance_update']} account={counts['account_summary']} "
         f"funding={counts['funding_rate']} "

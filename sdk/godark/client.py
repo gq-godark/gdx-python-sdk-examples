@@ -243,10 +243,11 @@ def _infer_environment_from_edge_url(edge_base: str) -> Environment:
     host = host.split(":", 1)[0]
     if host in ("127.0.0.1", "localhost") or host.endswith(".localhost"):
         return Environment.LOCALNET
-    if host == "godark-dex.com" or host.endswith(".godark-dex.com"):
-        return Environment.DEVNET if "devnet" in host.split(".") else Environment.TESTNET
-    # Unknown host: no baked pin. The caller must supply the HPKE key.
-    return Environment.LOCALNET
+    if "devnet" in host:
+        return Environment.DEVNET
+    if "godark-dex.com" in host:
+        return Environment.TESTNET
+    return Environment.TESTNET
 
 
 def _resolve_hpke_static_public_key_hex(
@@ -478,7 +479,6 @@ class GodarkClient:
         self._account: str | None = None
         self._account_id: str | None = None
         self._login_session_id: str | None = None
-        self._token_expires_at: str | None = None
         self._connected = False
         # Per-correlation expected ack type for concurrent in-flight commands.
         self._expected_ack_by_correlation: dict[str, str] = {}
@@ -536,7 +536,6 @@ class GodarkClient:
         self._rng = random.Random()
         self._sleep = asyncio.sleep
         self._retry_after_s = 0.0
-        self._recovery_get_sent = False
         self._intentional_close = False
 
     @property
@@ -554,11 +553,6 @@ class GodarkClient:
         """Docs ``op: login`` session identifier, when supplied by the edge."""
         return self._login_session_id
 
-    @property
-    def token_expires_at(self) -> str | None:
-        """Docs ``op: login`` token expiry timestamp, when supplied by the edge."""
-        return self._token_expires_at
-
     # ------------------------------------------------------------------
     # Lifecycle
     # ------------------------------------------------------------------
@@ -575,6 +569,16 @@ class GodarkClient:
             )
 
         await self._transport.connect()
+        try:
+            await self._login_and_setup_session()
+        except BaseException:
+            await self._transport.disconnect()
+            raise
+        self._connected = True
+        self._reconnect_attempts = 0
+        logger.info("GodarkClient connected and authenticated")
+
+    async def _login_and_setup_session(self) -> None:
         self._transport.on_encrypted_push = self._handle_encrypted_push
         self._transport.on_public_message = self._handle_public_message
         self._transport.on_session_invalidated = lambda msg: asyncio.create_task(
@@ -590,7 +594,6 @@ class GodarkClient:
             sign_websocket_login(self._private_key, timestamp_ms),
         )
         if not auth_result.get("success"):
-            await self._transport.disconnect()
             if auth_result.get("code") in (429, 1429):
                 raise RateLimitError(
                     auth_result.get("error", "rate limited"),
@@ -600,7 +603,6 @@ class GodarkClient:
 
         account = auth_result.get("account") or self._config_account
         if account is None:
-            await self._transport.disconnect()
             raise AuthenticationError(
                 "authentication succeeded but account missing in auth_result "
                 "and no fallback provided via constructor or "
@@ -610,7 +612,6 @@ class GodarkClient:
         try:
             _identity.account_to_bytes(self._account)
         except ValueError as exc:
-            await self._transport.disconnect()
             raise AuthenticationError(f"invalid account in auth_result: {exc}") from exc
         self._account_id = (
             str(auth_result["account_id"]) if auth_result.get("account_id") is not None else None
@@ -618,27 +619,17 @@ class GodarkClient:
         self._login_session_id = (
             str(auth_result["session_id"]) if auth_result.get("session_id") is not None else None
         )
-        self._token_expires_at = (
-            str(auth_result["token_expires_at"])
-            if auth_result.get("token_expires_at") is not None
-            else None
-        )
 
         try:
             self._conn_id = int(auth_result["conn_id"])
         except (KeyError, TypeError, ValueError) as exc:
-            await self._transport.disconnect()
             raise AuthenticationError(
                 "auth response missing non-zero conn_id (required for HPKE)"
             ) from exc
         if self._conn_id == 0:
-            await self._transport.disconnect()
             raise AuthenticationError("auth response missing non-zero conn_id (required for HPKE)")
 
         await self._setup_hpke_session()
-        self._connected = True
-        self._reconnect_attempts = 0
-        logger.info("GodarkClient connected and authenticated")
 
     async def disconnect(self) -> None:
         """Gracefully disconnect."""
@@ -731,7 +722,6 @@ class GodarkClient:
         )
 
         waiter = self._register_place_outcome_waiter() if confirmation == "book" else None
-        self._recovery_get_sent = False
         try:
             ack = await self._send_encrypted_order("place", symbol_id, plaintext, corr_id)
         except BaseException as exc:
@@ -770,11 +760,6 @@ class GodarkClient:
             if not self._auto_reconnect or self._intentional_close:
                 raise ConnectionError("disconnected and auto_reconnect is off")
             await self._wait_until_ready(budget)
-        if self._recovery_get_sent:
-            from .errors import UnknownOutcome
-
-            raise UnknownOutcome("place outcome is unknown because Get Order was already sent")
-        self._recovery_get_sent = True
         return await asyncio.wait_for(self.get_order_by_client_id(coid), timeout=budget)
 
     def _is_ready(self) -> bool:
@@ -1157,12 +1142,17 @@ class GodarkClient:
             yield u
 
     async def _queue_iter(self, queue: asyncio.Queue[TStream]) -> AsyncIterator[TStream]:
-        while self._connected or not queue.empty():
+        """Yield while connected or reconnecting; a running auto-reconnect keeps it open."""
+        while self._stream_open() or not queue.empty():
             try:
                 item = await asyncio.wait_for(queue.get(), timeout=1.0)
                 yield item
             except asyncio.TimeoutError:
                 continue
+
+    def _stream_open(self) -> bool:
+        reconnecting = self._reconnect_task is not None and not self._reconnect_task.done()
+        return self._connected or reconnecting
 
     def on_order_update(self, callback: Callable[[OrderUpdate], None]) -> None:
         """Register a callback for order updates."""
@@ -1336,10 +1326,8 @@ class GodarkClient:
         """
         Encrypt and send one trading command, awaiting its ack.
 
-        The transport serializes commands so **only one encrypted command may be
-        in flight at a time** (see :class:`~godark._transport.EdgeTransport`).
-        Concurrent calls to ``place_order`` / ``cancel_order`` / ``modify_order``
-        will wait on the same transport lock; do not expect parallel acks.
+        Sends leave in nonce order; concurrent commands are in flight together
+        and each ack is matched by its correlation id.
         """
         response = await self._send_encrypted_command(
             request_type, symbol_id, plaintext, correlation_id
@@ -1419,6 +1407,8 @@ class GodarkClient:
         msg_type = msg.get("type")
         if msg_type == "error":
             _raise_error_frame(msg)
+        if msg_type == "ack":
+            _raise_cleartext_ack(msg)
         if msg_type != "encrypted_push":
             raise OrderError(f"Unexpected mass quote response type: {msg_type}")
 
@@ -1452,6 +1442,8 @@ class GodarkClient:
         msg_type = msg.get("type")
         if msg_type == "error":
             _raise_error_frame(msg)
+        if msg_type == "ack":
+            _raise_cleartext_ack(msg)
         if msg_type != "encrypted_push":
             raise OrderError(f"Unexpected batch cancel response type: {msg_type}")
 
@@ -1480,6 +1472,8 @@ class GodarkClient:
         msg_type = msg.get("type")
         if msg_type == "error":
             _raise_error_frame(msg)
+        if msg_type == "ack":
+            _raise_cleartext_ack(msg)
         if msg_type != "encrypted_push":
             raise OrderError(f"Unexpected batch modify response type: {msg_type}")
 
@@ -1508,6 +1502,8 @@ class GodarkClient:
         msg_type = msg.get("type")
         if msg_type == "error":
             _raise_error_frame(msg)
+        if msg_type == "ack":
+            _raise_cleartext_ack(msg)
         if msg_type != "encrypted_push":
             raise OrderError(f"Unexpected count ack response type: {msg_type}")
 
@@ -1538,6 +1534,8 @@ class GodarkClient:
         msg_type = msg.get("type")
         if msg_type == "error":
             _raise_error_frame(msg)
+        if msg_type == "ack":
+            _raise_cleartext_ack(msg)
         if msg_type != "encrypted_push":
             raise OrderError(f"Unexpected tpsl ack response type: {msg_type}")
 
@@ -1933,13 +1931,15 @@ class GodarkClient:
                 logger.info("Reconnected successfully")
                 self._retry_after_s = 0.0
                 return
-            except RateLimitError as exc:
-                ms = exc.retry_after_ms
-                self._retry_after_s = 0.0 if ms is None else ms / 1000.0
-                logger.warning("Reconnect login rate limited: %s", exc)
             except Exception as e:
-                self._retry_after_s = 0.0
+                ms = e.retry_after_ms if isinstance(e, RateLimitError) else None
+                self._retry_after_s = 0.0 if ms is None else ms / 1000.0
                 logger.warning("Reconnect failed: %s", e)
+                self._connected = False
+                await self._transport.disconnect()
+                self._emit_error(
+                    e if isinstance(e, GodarkError) else ConnectionError(f"reconnect failed: {e}")
+                )
 
     # ------------------------------------------------------------------
     # Internals: helpers

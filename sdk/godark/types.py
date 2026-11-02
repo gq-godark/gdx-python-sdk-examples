@@ -146,6 +146,10 @@ class OrderUpdate:
     trading_fee: str | None = None
     #: Venue id of the child spawned when a stop parent becomes TRIGGERED.
     triggered_order_id: str | None = None
+    take_profit: str | None = None
+    stop_loss: str | None = None
+    trigger_price: str | None = None
+    peg_offset_bps: int | None = None
 
 
 @dataclass(frozen=True)
@@ -189,6 +193,8 @@ class PositionRow:
     unrealized_pnl: str | None = None
     notional: str | None = None
     mark_publish_time_sec: int | None = None
+    take_profit: str | None = None
+    stop_loss: str | None = None
 
 
 @dataclass(frozen=True)
@@ -205,14 +211,15 @@ class PositionsSnapshot:
 
 @dataclass(frozen=True)
 class SystemHealthUpdate:
-    total_nodes: int
-    accepting_orders: bool
-    ready: int
-    degraded: int
-    exhausted: int
-    warming: int
-    draining: int
-    waiting: int
+    """One component's health report. ``state`` is the ``HealthState`` number."""
+
+    component_id: str
+    state: int
+    serving: bool
+    cause: str
+    updated_at_nanos: int
+    sequence: int
+    schema_version: int
 
 
 @dataclass(frozen=True)

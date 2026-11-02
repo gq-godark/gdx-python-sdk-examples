@@ -945,6 +945,10 @@ def parse_order_update_proto(data: bytes) -> OrderUpdate:
             if msg.HasField("triggered_order_id") and msg.triggered_order_id
             else None
         ),
+        take_profit=msg.take_profit if msg.HasField("take_profit") else None,
+        stop_loss=msg.stop_loss if msg.HasField("stop_loss") else None,
+        trigger_price=msg.trigger_price if msg.HasField("trigger_price") else None,
+        peg_offset_bps=int(msg.peg_offset_bps) if msg.HasField("peg_offset_bps") else None,
     )
 
 
@@ -973,6 +977,8 @@ def parse_position_row_proto(row: sequencer_pb2.PositionRow) -> PositionRow:
         unrealized_pnl=unrealized,
         notional=notional,
         mark_publish_time_sec=mpts,
+        take_profit=row.take_profit if row.HasField("take_profit") else None,
+        stop_loss=row.stop_loss if row.HasField("stop_loss") else None,
     )
 
 
@@ -1210,17 +1216,14 @@ def parse_positions_snapshot_proto(msg: sequencer_pb2.PositionsSnapshot) -> Posi
 
 
 def parse_system_health_proto(msg: health_pb2.HealthReport) -> SystemHealthUpdate:
-    """Map the current health package report to the legacy aggregate SDK update."""
-    state = int(msg.state)
     return SystemHealthUpdate(
-        total_nodes=1,
-        accepting_orders=bool(msg.serving),
-        ready=int(state == health_pb2.HEALTH_STATE_READY),
-        degraded=int(state == health_pb2.HEALTH_STATE_DEGRADED),
-        exhausted=0,
-        warming=int(state == health_pb2.HEALTH_STATE_WARMING),
-        draining=int(state == health_pb2.HEALTH_STATE_DRAINING),
-        waiting=int(state == health_pb2.HEALTH_STATE_WAITING),
+        component_id=msg.component_id,
+        state=int(msg.state),
+        serving=bool(msg.serving),
+        cause=msg.cause,
+        updated_at_nanos=int(msg.updated_at_nanos),
+        sequence=int(msg.sequence),
+        schema_version=int(msg.schema_version),
     )
 
 

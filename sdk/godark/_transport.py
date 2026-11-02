@@ -97,21 +97,11 @@ def _normalize_inbound_message(msg: dict[str, Any]) -> dict[str, Any]:
                 "conn_id": data.get("conn_id"),
                 "account_id": data.get("account_id"),
                 "session_id": data.get("session_id"),
-                "token_expires_at": data.get("token_expires_at"),
             }
         return {"type": "auth_result", "success": False, "error": "invalid auth response"}
 
-    if op in ("hpke.setup", "hpke_setup"):
-        if code != 0:
-            return {"type": "error", "message": err_text or "HPKE setup failed"}
-        if not isinstance(data, dict):
-            return {"type": "error", "message": "invalid HPKE setup response"}
-        return {
-            "type": "hpke_setup_reply",
-            "conn_id": data.get("conn_id"),
-            "message": data.get("message", ""),
-            "established": bool(data.get("established", False)),
-        }
+    if op in ("hpke.setup", "hpke_setup") and code != 0:
+        return {"type": "error", "message": err_text or "HPKE setup failed"}
 
     if op in ("subscribe", "unsubscribe"):
         if code != 0:

@@ -191,7 +191,6 @@ class GodarkRestClient:
         self._configured_account = account or _env_account()
         self._account = self._configured_account
         self._authenticated = False
-        self._recovery_get_sent = False
         env = (
             environment
             if environment is not None
@@ -519,7 +518,6 @@ class GodarkRestClient:
             client_order_id=coid or None,
         )
 
-        self._recovery_get_sent = False
         try:
             return await self._send_encrypted_order(
                 "place",
@@ -535,17 +533,10 @@ class GodarkRestClient:
                     "place outcome unknown; no client_order_id to query; do not retry the place"
                 ) from exc
             return await _order_recovery.resolve_unknown_place(
-                lambda: self._recovery_get_once(coid),
+                lambda: self.get_order_by_client_id(coid),
                 exc,
                 timeout=_RECOVERY_QUERY_TIMEOUT_SEC,
             )
-
-    async def _recovery_get_once(self, coid: str) -> OrderRow:
-        """Send the one recovery Get. A second call does not send again."""
-        if self._recovery_get_sent:
-            raise UnknownOutcome("place outcome is unknown because Get Order was already sent")
-        self._recovery_get_sent = True
-        return await self.get_order_by_client_id(coid)
 
     async def cancel_order(self, order_id: str, symbol: str) -> OrderAck:
         """Cancel a resting order on ``symbol``'s book by venue order id."""

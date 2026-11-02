@@ -80,7 +80,6 @@ helper loads it from the repo root; OS environment variables win over `.env` val
 | `account` | `@property -> str \| None` | Authenticated base58 account (set after `connect`) |
 | `account_id` | `@property -> str \| None` | Docs `op: login` account identifier when supplied by the edge |
 | `login_session_id` | `@property -> str \| None` | Docs `op: login` session identifier when supplied by the edge |
-| `token_expires_at` | `@property -> str \| None` | Docs `op: login` token expiry timestamp when supplied by the edge |
 
 `GodarkClient.__init__` keyword arguments:
 
@@ -232,7 +231,7 @@ matching `on_*` callback fire for the same item.
 |------|------------------|-------------|
 | `PositionsSnapshot` | `rows: tuple[PositionRow, …]` (`symbol_id, side, size, entry_price, leverage, mark_price, unrealized_pnl, notional, mark_publish_time_sec`), `source` (`INITIAL` / `PERIODIC` / `EVENT`), `server_timestamp`, `as_of_tx` | Hydrate the open-positions table on connect; refresh every ~5s |
 | `AccountSummaryUpdate` | `account`, `server_timestamp`, `summary: AccountSummary \| None`, `as_of_tx` | Show account totals. `summary is None` means the totals are not known yet (not zeros) |
-| `SystemHealthUpdate` | `total_nodes`, `accepting_orders`, `ready`, `degraded`, `exhausted`, `warming`, `draining`, `waiting` | Display node-cluster status; pause submissions if `accepting_orders is False` |
+| `SystemHealthUpdate` | `component_id`, `state`, `serving`, `cause`, `updated_at_nanos`, `sequence`, `schema_version` | One component's health report; pause submissions while a component you depend on is not `serving` |
 | `BalanceUpdate` | `balance_raw` (raw lamports-style integer), `timestamp` | Refresh wallet/equity widget after each fill or settlement (delivered from the `balance_and_position` push) |
 | `FundingRateUpdate` | `symbol_id`, `funding_rate`, `last_funding_rate`, `timestamp` | Update funding ticker / book metadata |
 
