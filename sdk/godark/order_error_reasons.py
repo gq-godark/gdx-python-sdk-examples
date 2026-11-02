@@ -10,6 +10,8 @@ ORDER_ERROR_REASONS: dict[str, str] = {
     "PRICE_DEVIATION_TOO_LARGE": "order price too far from oracle",
     "PRICE_BEYOND_BANKRUPTCY": "order price is beyond the bankruptcy price",
     "CLIENT_ID_LIMIT_EXCEEDED": "too many client order ids are still reserved",
+    "REDUCE_ONLY_MODE": "only position-reducing orders are allowed",
+    "ACCOUNT_BACKLOG_FULL": "account order backlog is full",
     "REFERRAL_INELIGIBLE": "this account cannot use a referral code",
     "REFERRAL_ALREADY_LINKED": "this account already has a referrer",
     "REFERRAL_AFTER_FIRST_FILL": "a referral code can only be used before your first trade",
