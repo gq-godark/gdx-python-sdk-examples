@@ -10,6 +10,8 @@ from typing import Any
 
 import httpx
 
+from godark._generated.gdx.common.v1 import error_catalog_pb2 as _ec
+
 from . import _order_recovery, _proto
 from ._hpke import SealedSession, nonce_from_u64, pinned_sequencer_static_pub
 from ._identity import account_to_bytes
@@ -108,12 +110,12 @@ def _correlation_id_header_hex(correlation_id: bytes) -> str:
 #: Get Order budget after an unknown place. Separate from the place budget.
 _RECOVERY_QUERY_TIMEOUT_SEC = 30.0
 
-_ORDER_NOT_FOUND_CODE = 2003
+_ORDER_NOT_FOUND_CODE = _ec.ORDER_ERROR_CODE_ORDER_NOT_FOUND
 
 
 def _raise_if_plain_batch_reject(raw: dict[str, Any]) -> None:
     """A cleartext batch reject is an order error. An encrypted body is decrypted."""
-    if raw.get("encrypted") or raw.get("encrypted_body") or raw.get("ciphertext"):
+    if raw.get("encrypted") or raw.get("encrypted_body"):
         return
     code = raw.get("error_code")
     has_code = code is not None and str(code).strip() not in ("", "0")
@@ -360,7 +362,7 @@ class GodarkRestClient:
         )
 
     def _decrypt_rest_plaintext(self, msg: dict[str, Any], sealed: SealedSession) -> bytes:
-        ct_b64 = msg.get("encrypted_body", "") or msg.get("ciphertext", "")
+        ct_b64 = msg.get("encrypted_body", "")
         ct = base64.b64decode(ct_b64)
         nonce = int(msg.get("nonce", 0))
         message_type = str(msg.get("message_type", "ack"))
@@ -473,8 +475,7 @@ class GodarkRestClient:
         side: str | Side,
         *,
         quantity: str | None,
-        type: str | OrderType | None = None,
-        order_type: str | OrderType | None = None,
+        order_type: str | OrderType,
         price: str | None = None,
         time_in_force: str | TimeInForce = "GTC",
         aon: bool = False,
@@ -483,17 +484,14 @@ class GodarkRestClient:
         options: PlaceOrderOptions | None = None,
         client_order_id: str | None = None,
     ) -> OrderAck:
-        """Place order. Accept docs alias ``type=`` or ``order_type=``.
+        """Place order.
 
         ``client_order_id`` is sealed inside ``PlaceOrderInput``. A timeout or
         disconnect before a definitive ack queries encrypted Get Order exactly
         once by that client id. A confirmed miss is :class:`RetryablePlace`.
         Disconnect does not cancel resting orders.
         """
-        ot = type if type is not None else order_type
-        if ot is None:
-            raise ValueError("provide type= or order_type=")
-
+        ot = order_type
         symbol_id = self._resolve_symbol(symbol)
         side_str = side.value if isinstance(side, Side) else side
         otype_str = ot.value if isinstance(ot, OrderType) else ot

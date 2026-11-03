@@ -46,22 +46,12 @@ def _is_server_ping(msg: dict[str, Any]) -> bool:
 
 
 def _login_retry_after_ms(data: Any) -> int | None:
-    """Login rate-limit delay. ``retry_after_ms`` is milliseconds; ``Retry-After``
-    and ``retry_after`` are seconds, matching the HTTP header."""
+    """Login rate-limit delay from ``retry_after_ms`` (milliseconds)."""
     if not isinstance(data, dict):
         return None
     raw = data.get("retry_after_ms")
-    if isinstance(raw, int | float) and not isinstance(raw, bool):
-        return max(0, int(raw))
-    for key in ("Retry-After", "retry_after"):
-        raw = data.get(key)
-        if isinstance(raw, str):
-            raw = raw.strip()
-            if not raw.isdigit():
-                continue
-            raw = int(raw)
-        if isinstance(raw, int | float) and not isinstance(raw, bool):
-            return max(0, int(raw * 1000))
+    if isinstance(raw, int) and not isinstance(raw, bool):
+        return max(0, raw)
     return None
 
 
@@ -100,7 +90,7 @@ def _normalize_inbound_message(msg: dict[str, Any]) -> dict[str, Any]:
             }
         return {"type": "auth_result", "success": False, "error": "invalid auth response"}
 
-    if op in ("hpke.setup", "hpke_setup") and code != 0:
+    if op == "hpke.setup" and code != 0:
         return {"type": "error", "message": err_text or "HPKE setup failed"}
 
     if op in ("subscribe", "unsubscribe"):
@@ -243,13 +233,15 @@ class EdgeTransport:
         #
         # Encrypted trading commands may be in flight concurrently: each
         # registers a future under its correlation id and awaits it without
-        # holding a lock. ``logout`` has no correlation id and uses the single
-        # ``_cmd_future`` slot, serialized via ``_cmd_lock``.
+        # holding a lock. ``logout`` and subscribe have no correlation id and use
+        # single reply slots, serialized via ``_slot_lock``. ``_cmd_lock`` is held
+        # only while a frame is sent, so a slow reply never blocks trading.
         self._cmd_future: asyncio.Future | None = None
         # Concurrent command waiters, keyed by header correlation id. The edge
         # echoes that id on a refusal once it has read the header.
         self._pending_by_correlation: dict[str, asyncio.Future] = {}
         self._cmd_lock = asyncio.Lock()
+        self._slot_lock = asyncio.Lock()
         # Every frame (commands, heartbeats, pong replies) goes through this
         # lock so writes never interleave on the socket.
         self._write_lock = asyncio.Lock()
@@ -457,12 +449,13 @@ class EdgeTransport:
             self._pending_by_correlation.pop(corr, None)
 
     async def _send_serialized(self, payload: dict, loop: asyncio.AbstractEventLoop) -> dict:
-        async with self._cmd_lock:
+        async with self._slot_lock:
             if not self._ws:
                 raise RuntimeError("Not connected")
             self._cmd_future = loop.create_future()
-            await self.send_json(payload)
             try:
+                async with self._cmd_lock:
+                    await self.send_json(payload)
                 result = await asyncio.wait_for(self._cmd_future, timeout=self._command_timeout)
             except asyncio.TimeoutError:
                 self._cmd_future = None
@@ -475,7 +468,7 @@ class EdgeTransport:
 
     async def send_subscribe(self, channels: list[str], op: str = "subscribe") -> None:
         """Send subscribe/unsubscribe and wait for all channel acks."""
-        async with self._cmd_lock:
+        async with self._slot_lock:
             if not self._ws:
                 raise RuntimeError("Not connected")
             loop = asyncio.get_running_loop()
@@ -487,8 +480,9 @@ class EdgeTransport:
                 "op": op,
                 "args": [{"channel": c} for c in channels],
             }
-            await self.send_json(sub_msg)
             try:
+                async with self._cmd_lock:
+                    await self.send_json(sub_msg)
                 await asyncio.wait_for(self._sub_waiter, timeout=self._command_timeout)
             except asyncio.TimeoutError:
                 raise GdxTimeoutError(f"{op} timed out") from None
@@ -531,29 +525,14 @@ class EdgeTransport:
 
     @staticmethod
     def _normalize_correlation_key(corr: Any) -> str:
-        """Canonical hex key for correlation waiters.
-
-        Outbound headers stamp 32-char hex; encrypted ack pushes often echo the
-        same u128 as a decimal string. Normalize both to lowercase hex so
-        ``resolve_command`` can match concurrent waiters.
-        """
-        if isinstance(corr, int):
-            if corr < 0:
-                return ""
-            return corr.to_bytes(16, "big").hex()
-        if not isinstance(corr, str) or not corr:
+        """Waiter key (32-char hex of the 16 header bytes) for the edge's decimal
+        correlation id string. Any other form gives ``""`` (no match)."""
+        if not isinstance(corr, str) or not corr.isascii() or not corr.isdigit():
             return ""
-        s = corr.strip().lower()
-        if not s:
+        try:
+            return int(corr).to_bytes(16, "big").hex()
+        except OverflowError:
             return ""
-        if s.isdigit():
-            try:
-                return int(s).to_bytes(16, "big").hex()
-            except (OverflowError, ValueError):
-                return s
-        if len(s) == 32 and all(c in "0123456789abcdef" for c in s):
-            return s
-        return s
 
     def resolve_command(self, result: dict) -> bool:
         """Resolve the pending command future with the given result.
@@ -675,14 +654,8 @@ class EdgeTransport:
                 self.on_session_invalidated(msg)
             return
 
-        if msg_type == "encrypted_push":
-            if self.on_encrypted_push:
-                self.on_encrypted_push(msg)
-            return
-
-        if msg_type == "hpke_setup_reply":
-            if self._hpke_setup_future and not self._hpke_setup_future.done():
-                self._hpke_setup_future.set_result(msg)
+        if msg_type in ("encrypted_push", "hpke_setup_reply"):
+            logger.warning("dropped %s text frame: the edge sends it only as binary", msg_type)
             return
 
         # Subscription acks (event-tagged, not type-tagged)

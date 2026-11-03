@@ -519,6 +519,7 @@ class GodarkClient:
         self._recent_terminal_updates: list[OrderUpdate] = []
 
         self._reconnect_task: asyncio.Task | None = None
+        self._session_tasks: set[asyncio.Task] = set()
         self._reconnect_attempts = 0
         self._backoff_base = 1.0
         self._max_backoff = 15.0
@@ -567,12 +568,16 @@ class GodarkClient:
         self._reconnect_attempts = 0
         logger.info("GodarkClient connected and authenticated")
 
+    def _spawn_session_invalidated(self, msg: dict) -> None:
+        # Keep a reference so the task is not garbage-collected while it runs.
+        task = asyncio.create_task(self._handle_session_invalidated(msg))
+        self._session_tasks.add(task)
+        task.add_done_callback(self._session_tasks.discard)
+
     async def _login_and_setup_session(self) -> None:
         self._transport.on_encrypted_push = self._handle_encrypted_push
         self._transport.on_public_message = self._handle_public_message
-        self._transport.on_session_invalidated = lambda msg: asyncio.create_task(
-            self._handle_session_invalidated(msg)
-        )
+        self._transport.on_session_invalidated = self._spawn_session_invalidated
         self._transport.on_disconnect = self._on_transport_disconnect
         self._transport.on_stale = self._on_transport_stale
 
@@ -590,13 +595,11 @@ class GodarkClient:
                 )
             raise AuthenticationError(auth_result.get("error", "authentication failed"))
 
-        account = auth_result.get("account") or self._config_account
-        if account is None:
-            raise AuthenticationError(
-                "authentication succeeded but account missing in auth_result "
-                "and no fallback provided via constructor or "
-                "GODARK_ACCOUNT / GDX_ACCOUNT env vars"
-            )
+        account = auth_result.get("account")
+        if not account:
+            raise AuthenticationError("authentication succeeded but account missing in auth_result")
+        if self._config_account is not None and str(account) != str(self._config_account):
+            raise AuthenticationError("edge login account does not match the configured account")
         self._account = str(account)
         try:
             _identity.account_to_bytes(self._account)
@@ -1618,15 +1621,7 @@ class GodarkClient:
         self._dispatch_encrypted_push_in_order(msg)
 
     def _ack_type_matches_expected(self, message_type: str, expected_ack_type: str) -> bool:
-        if message_type == expected_ack_type:
-            return True
-        # Some deployments echo generic ``ack`` for batch commands and Get Order.
-        return message_type == "ack" and expected_ack_type in (
-            "batch_cancel_ack",
-            "batch_modify_ack",
-            "mass_quote_ack",
-            "get_order",
-        )
+        return message_type == expected_ack_type
 
     def _ack_matches_inflight(self, message_type: str, msg: dict) -> bool:
         """Whether this ack may complete the in-flight encrypted command.
@@ -1683,7 +1678,7 @@ class GodarkClient:
             return
 
         if message_type == "open_orders_snapshot":
-            # Bare OpenOrdersSnapshot (or legacy NodeResponse wrapper).
+            # Bare OpenOrdersSnapshot.
             try:
                 snap = _proto.parse_open_orders_snapshot(plaintext)
             except Exception as e:

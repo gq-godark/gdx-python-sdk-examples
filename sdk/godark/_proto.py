@@ -71,22 +71,13 @@ def correlation_id_body_bytes(canonical: bytes | None) -> bytes:
 
 
 def response_correlation_id_bytes(value: Any) -> bytes:
-    """Parse an edge JSON correlation id into canonical 16-byte big-endian bytes."""
-    if value is None or value == 0 or value == "":
+    """Parse the edge's decimal correlation id string into 16-byte big-endian bytes."""
+    if not isinstance(value, str) or not value.isascii() or not value.isdigit():
         return b""
-    try:
-        if isinstance(value, int):
-            parsed = value
-        else:
-            raw = str(value).strip()
-            if "-" in raw:
-                return uuid.UUID(raw).bytes
-            parsed = int(raw, 10 if raw.isdigit() else 16)
-        if parsed <= 0 or parsed.bit_length() > 128:
-            return b""
-        return parsed.to_bytes(16, "big")
-    except (ValueError, TypeError, OverflowError):
+    parsed = int(value)
+    if parsed <= 0 or parsed.bit_length() > 128:
         return b""
+    return parsed.to_bytes(16, "big")
 
 
 def _parse_snapshot_variant(
@@ -1164,8 +1155,7 @@ def parse_account_summary_update_proto(
 
 def parse_node_response_snapshot(data: bytes, message_type: str | None = None) -> tuple[str, Any]:
     """Decode REST snapshot plaintext into ``(variant, parsed)``."""
-    expected = message_type.replace("-", "_") if message_type else None
-    return _parse_node_response_with_expected(data, expected)
+    return _parse_node_response_with_expected(data, message_type or None)
 
 
 def parse_positions_snapshot_proto(msg: sequencer_pb2.PositionsSnapshot) -> PositionsSnapshot:
@@ -1194,12 +1184,26 @@ SequencerPush: TypeAlias = (
 )
 
 
-def _json_str(obj: dict, key: str) -> str:
+_ACCOUNT_SUMMARY_FIELDS = (
+    "cash_balance",
+    "unrealized_pnl",
+    "equity",
+    "position_margin",
+    "order_margin",
+    "initial_margin",
+    "maintenance_margin",
+    "available",
+    "withdrawable",
+    "pending_withdrawals",
+    "realized_pnl",
+)
+
+
+def _json_str(obj: dict, key: str) -> str | None:
     value = obj.get(key)
-    if value is None:
-        return "0"
-    text = str(value).strip()
-    return text or "0"
+    if not isinstance(value, str) or not value.strip():
+        return None
+    return value.strip()
 
 
 def parse_account_update_json(msg: dict, account: str) -> AccountSummaryUpdate | None:
@@ -1215,24 +1219,13 @@ def parse_account_update_json(msg: dict, account: str) -> AccountSummaryUpdate |
     if raw is None:
         summary = None
     elif isinstance(raw, dict):
-        summary = AccountSummary(
-            cash_balance=_json_str(raw, "cash_balance"),
-            unrealized_pnl=_json_str(raw, "unrealized_pnl"),
-            equity=_json_str(raw, "equity"),
-            position_margin=_json_str(raw, "position_margin"),
-            order_margin=_json_str(raw, "order_margin"),
-            initial_margin=_json_str(raw, "initial_margin"),
-            maintenance_margin=_json_str(raw, "maintenance_margin"),
-            available=_json_str(raw, "available"),
-            withdrawable=_json_str(raw, "withdrawable"),
-            pending_withdrawals=_json_str(raw, "pending_withdrawals"),
-            realized_pnl=_json_str(raw, "realized_pnl"),
-        )
+        values = {name: _json_str(raw, name) for name in _ACCOUNT_SUMMARY_FIELDS}
+        # A missing total is unknown, not zero: report the whole summary as unknown.
+        summary = None if None in values.values() else AccountSummary(**values)
     else:
         summary = None
-    timestamp = msg.get("timestamp") or msg.get("server_timestamp") or 0
     try:
-        server_timestamp = int(timestamp)
+        server_timestamp = int(msg.get("timestamp") or 0)
     except (TypeError, ValueError):
         server_timestamp = 0
     try:
@@ -1279,7 +1272,7 @@ def parse_sequencer_to_edge_message(data: bytes, message_type: str | None = None
     (e.g. ``order_update`` → ``OrderUpdateMessage``). Do not parse a
     ``SequencerToEdgeMessage`` envelope from the ciphertext.
     """
-    mt = (message_type or "").replace("-", "_")
+    mt = message_type or ""
     if mt == "order_update":
         return parse_order_update_proto(data)
     if mt == "positions_snapshot":

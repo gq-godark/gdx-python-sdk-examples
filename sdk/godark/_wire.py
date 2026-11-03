@@ -67,13 +67,11 @@ def encrypted_push_to_json(push: edge_pb2.EncryptedEdgeResponse) -> dict[str, An
     message_type = _MESSAGE_TYPE_NAMES.get(h.message_type, "unknown")
     if not h.correlation_id:
         corr: str | None = None
+    elif len(h.correlation_id) != 16:
+        return None
     else:
-        buf = bytearray(16)
-        raw = h.correlation_id
-        n = min(len(raw), 16)
-        # Right-align the last n bytes, matching the JS encrypted-push decoder.
-        buf[16 - n :] = raw[-n:]
-        corr = f"{int.from_bytes(buf, 'big'):032x}"
+        # Decimal, like the edge's JSON correlation ids, so every reader parses it one way.
+        corr = str(int.from_bytes(h.correlation_id, "big"))
     return {
         "type": "encrypted_push",
         "message_type": message_type,

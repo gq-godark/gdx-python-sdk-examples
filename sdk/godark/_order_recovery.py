@@ -5,18 +5,18 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable
 
+from godark._generated.gdx.common.v1 import error_catalog_pb2 as _ec
+
 from .enums import OrderStatus, is_live_order_status, is_terminal_order_status
 from .errors import OrderError, RetryablePlace, UnknownOutcome
 from .types import OrderAck, OrderRow
-
-_NOT_FOUND_CODES = frozenset({"ORDER_NOT_FOUND", "2003"})
 
 
 def is_order_not_found(exc: BaseException) -> bool:
     """Unknown ids and other owners share this code. Do not split them."""
     if not isinstance(exc, OrderError):
         return False
-    return (exc.error_code or "").strip().upper() in _NOT_FOUND_CODES
+    return exc.code == _ec.ORDER_ERROR_CODE_ORDER_NOT_FOUND
 
 
 def order_not_found_error() -> OrderError:
@@ -24,6 +24,7 @@ def order_not_found_error() -> OrderError:
         "order not found",
         error_code="ORDER_NOT_FOUND",
         user_message="order not found",
+        code=_ec.ORDER_ERROR_CODE_ORDER_NOT_FOUND,
     )
 
 
