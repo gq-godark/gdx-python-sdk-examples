@@ -56,7 +56,7 @@ REST over `{timestamp}{METHOD}{path}{body}`. There is no passphrase or API secre
 Optional:
 
 - `GODARK_EDGE_URL` — override the edge URL (default: public testnet `wss://api.godark-dex.com` via the SDK Testnet environment preset).
-- `GDX_HPKE_STATIC_PUBLIC_KEY` — sequencer HPKE static public key (64 hex). Required for **localnet/devnet** encrypted trading. Also read: `GODARK_HPKE_STATIC_PUBLIC_KEY`.
+- `GDX_HPKE_STATIC_PUBLIC_KEY` — sequencer HPKE static public key (64 hex). Required for **localnet**. Devnet and testnet use the baked pin unless this is set. Also read: `GODARK_HPKE_STATIC_PUBLIC_KEY`.
 
 REST does not learn the account from the edge. Set `GODARK_ACCOUNT` to the
 account the API key belongs to. The local stack account is
@@ -84,7 +84,7 @@ The trading samples need a mark. Set `GODARK_E2E_PRICE` to the current BTC mark
 when the account has no position and open interest is zero. Prices are rounded
 to the BTC `tick_size` from `GET /api/v1/instruments` (0.5 on localnet).
 
-Fund the default user: `gdx fund 00000000-0000-4000-8000-000000000001`. Set `GDX_HPKE_STATIC_PUBLIC_KEY` to the localnet sequencer key if your pin differs.
+Fund the account with `gdx fund` and the base58 account id, for example `4uQeVj5tqViQh7yWWGStvkEG1Zmhx6uasJtWCJziofM`. Set `GDX_HPKE_STATIC_PUBLIC_KEY` to the localnet sequencer key if your pin differs.
 
 ## Install
 

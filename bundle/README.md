@@ -43,7 +43,7 @@ Copy `.env.example` to `.env` and set:
   in `.env`), or `GODARK_PRIVATE_KEY_PATH` pointing at the PEM file
 - `GODARK_ACCOUNT` — the account the key belongs to (REST needs it)
 
-Public testnet needs only the three credential keys above for hosted testnet; localnet/devnet also require `GDX_HPKE_STATIC_PUBLIC_KEY`.
+Public testnet uses the baked HPKE pin. Localnet requires `GDX_HPKE_STATIC_PUBLIC_KEY`.
 
 Optional:
 
