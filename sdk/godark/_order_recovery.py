@@ -30,7 +30,7 @@ def order_not_found_error() -> OrderError:
 def check_cancellable_row(row: OrderRow) -> None:
     """Refuse a cancel-by-client-id when the row cannot be cancelled.
 
-    Terminal rows (FILLED, CANCELLED, REJECTED, TRIGGERED) and rows with an
+    Terminal rows (FILLED, CANCELLED, REJECTED) and rows with an
     unknown status or no symbol raise :class:`OrderError` before any cancel.
     """
     status = str(row.status or "").strip().upper()

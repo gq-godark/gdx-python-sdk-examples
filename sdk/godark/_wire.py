@@ -9,7 +9,7 @@ from typing import Any
 from godark._generated.gdx.edge.v1 import edge_pb2
 
 from ._hpke import WIRE_VERSION
-from .enums import request_type_to_proto
+from .enums import _RESPONSE_MESSAGE_TYPE_TO_PROTO, request_type_to_proto
 
 
 class DecodedBinary(Enum):
@@ -57,25 +57,7 @@ def encode_encrypted_push(resp: edge_pb2.EncryptedEdgeResponse) -> bytes:
     return frame.SerializeToString()
 
 
-_MESSAGE_TYPE_NAMES = {
-    1: "order_update",
-    2: "system_health",
-    3: "ack",
-    4: "open_orders_snapshot",
-    5: "positions_snapshot",
-    6: "balance_and_position",
-    7: "account_update",
-    8: "mass_quote_ack",
-    9: "batch_cancel_ack",
-    10: "batch_modify_ack",
-    11: "tpsl_update",
-    12: "leverage_settings",
-    13: "cancel_all_ack",
-    14: "close_all_ack",
-    15: "reverse_ack",
-    16: "tpsl_ack",
-    17: "get_order",
-}
+_MESSAGE_TYPE_NAMES = {v: k for k, v in _RESPONSE_MESSAGE_TYPE_TO_PROTO.items()}
 
 
 def encrypted_push_to_json(push: edge_pb2.EncryptedEdgeResponse) -> dict[str, Any] | None:

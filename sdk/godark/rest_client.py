@@ -570,12 +570,11 @@ class GodarkRestClient:
         *,
         new_price: str | None = None,
         new_quantity: str | None = None,
-        new_trigger_price: str | None = None,
     ) -> OrderAck:
-        """Modify a resting order's price, quantity, or stop trigger (decimal strings)."""
+        """Modify a resting order's price or quantity (decimal strings)."""
         oid = venue_order_id(order_id, call="modify_order(order_id, symbol, new_price=...)")
-        if new_price is None and new_quantity is None and new_trigger_price is None:
-            raise ValueError("modify_order needs new_price, new_quantity, or new_trigger_price")
+        if new_price is None and new_quantity is None:
+            raise ValueError("modify_order needs new_price or new_quantity")
         symbol_id = self._resolve_symbol(symbol)
         corr_id = _new_correlation_id()
         plaintext = _proto.build_modify_order_proto(
@@ -584,7 +583,6 @@ class GodarkRestClient:
             symbol_id=symbol_id,
             new_price=new_price,
             new_quantity=new_quantity,
-            new_trigger_price=new_trigger_price,
             correlation_id_bytes=corr_id,
             scale=self._resolve_scale(symbol),
         )

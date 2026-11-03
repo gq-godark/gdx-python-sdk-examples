@@ -125,7 +125,7 @@ bash scripts/package.sh
 
 ## Follow the current SDK
 
-Prices, sizes, quote notional, min fill, trigger, take-profit, and stop-loss are **strings**. `int`, `float`, and `bool` raise `TypeError`.
+Prices, sizes, quote notional, min fill, take-profit, and stop-loss are **strings**. `int`, `float`, and `bool` raise `TypeError`.
 
 Key-pair WebSocket login signs `{timestamp}GET/ws/v1` with Ed25519 and sends `api_key`, timestamp, and signature. It does not mint or use a REST access token. Protected REST signs every request the same way: `API-Key`, `API-Timestamp` (unix milliseconds), and `API-Signature` (base64). The message is `{timestamp_ms}{METHOD}{path including query}{raw body}`. `GET /api/v1/time`, `/instruments`, and `/rate-limits` stay unsigned. There is no `POST /api/v1/auth/token`.
 
@@ -133,7 +133,7 @@ Key-pair WebSocket login signs `{timestamp}GET/ws/v1` with Ed25519 and sends `ap
 
 A bot-generated `client_order_id` is sealed inside the encrypted place. The sequencer owns the live `(account, client_order_id)` mapping. There is no `POST /orders/_register_coid`. If the place outcome is unknown, query Get Order by that client id before retrying, then cancel the returned venue order id. Disconnect does not cancel resting orders.
 
-`slippage_bps` is only for `MARKET` and `STOP_MARKET`. A `PEG` order is not post-only.
+`slippage_bps` is only for `MARKET`. A `PEG` order is not post-only.
 
 `GodarkRestClient` takes `rest_base_url=`. On that client, `place_order` is keyword-only after `side` (`quantity=`, `type=` or `order_type=`, `price=`).
 

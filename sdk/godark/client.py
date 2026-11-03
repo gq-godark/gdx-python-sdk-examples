@@ -56,8 +56,6 @@ from .order_error_code import (
 )
 from .types import (
     AccountSummaryUpdate,
-    BalanceAndPositionPush,
-    BalanceUpdate,
     BatchCancelAck,
     BatchCancelLegResult,
     BatchModifyAck,
@@ -73,7 +71,6 @@ from .types import (
     OrderUpdate,
     PlaceOrderOptions,
     PositionsSnapshot,
-    SystemHealthUpdate,
     TpslAck,
     TpslUpdate,
     UnknownSequencerPush,
@@ -489,12 +486,6 @@ class GodarkClient:
         self._positions_snapshot_queue: asyncio.Queue[PositionsSnapshot] = asyncio.Queue(
             maxsize=stream_buffer_size
         )
-        self._system_health_queue: asyncio.Queue[SystemHealthUpdate] = asyncio.Queue(
-            maxsize=stream_buffer_size
-        )
-        self._balance_queue: asyncio.Queue[BalanceUpdate] = asyncio.Queue(
-            maxsize=stream_buffer_size
-        )
         self._account_summary_queue: asyncio.Queue[AccountSummaryUpdate] = asyncio.Queue(
             maxsize=stream_buffer_size
         )
@@ -516,8 +507,6 @@ class GodarkClient:
         self._order_callbacks: list[Callable[[OrderUpdate], None]] = []
         self._tpsl_callbacks: list[Callable[[TpslUpdate], None]] = []
         self._positions_snapshot_callbacks: list[Callable[[PositionsSnapshot], None]] = []
-        self._system_health_callbacks: list[Callable[[SystemHealthUpdate], None]] = []
-        self._balance_callbacks: list[Callable[[BalanceUpdate], None]] = []
         self._account_summary_callbacks: list[Callable[[AccountSummaryUpdate], None]] = []
         self._funding_rate_callbacks: list[Callable[[FundingRateUpdate], None]] = []
         self._volume_callbacks: list[Callable[[dict[str, Any]], None]] = []
@@ -858,13 +847,12 @@ class GodarkClient:
         symbol: str,
         new_price: str | None = None,
         new_quantity: str | None = None,
-        new_trigger_price: str | None = None,
     ) -> OrderAck:
-        """Modify a resting order's price, quantity, or stop trigger (decimal strings)."""
+        """Modify a resting order's price or quantity (decimal strings)."""
         self._ensure_ready()
         oid = venue_order_id(order_id, call="modify_order(order_id, symbol, new_price=...)")
-        if new_price is None and new_quantity is None and new_trigger_price is None:
-            raise ValueError("modify_order needs new_price, new_quantity, or new_trigger_price")
+        if new_price is None and new_quantity is None:
+            raise ValueError("modify_order needs new_price or new_quantity")
         symbol_id = self._resolve_symbol(symbol)
         corr_id = _new_correlation_id()
 
@@ -874,7 +862,6 @@ class GodarkClient:
             symbol_id=symbol_id,
             new_price=new_price,
             new_quantity=new_quantity,
-            new_trigger_price=new_trigger_price,
             correlation_id_bytes=corr_id,
             scale=self._resolve_scale(symbol),
         )
@@ -1166,14 +1153,6 @@ class GodarkClient:
         """Register for full positions batches (initial / periodic / event)."""
         self._positions_snapshot_callbacks.append(callback)
 
-    def on_system_health(self, callback: Callable[[SystemHealthUpdate], None]) -> None:
-        """Register for sequencer / MPC cluster health pulses."""
-        self._system_health_callbacks.append(callback)
-
-    def on_balance_update(self, callback: Callable[[BalanceUpdate], None]) -> None:
-        """Register for shielded balance updates."""
-        self._balance_callbacks.append(callback)
-
     def on_account_summary(self, callback: Callable[[AccountSummaryUpdate], None]) -> None:
         """Register for account summary pushes (encrypted or plaintext)."""
         self._account_summary_callbacks.append(callback)
@@ -1217,14 +1196,6 @@ class GodarkClient:
     async def open_orders_snapshots(self) -> AsyncIterator[OpenOrdersSnapshot]:
         """Iterate open-order book hydration batches."""
         async for u in self._queue_iter(self._open_orders_snapshot_queue):
-            yield u
-
-    async def system_health_updates(self) -> AsyncIterator[SystemHealthUpdate]:
-        async for u in self._queue_iter(self._system_health_queue):
-            yield u
-
-    async def balance_updates(self) -> AsyncIterator[BalanceUpdate]:
-        async for u in self._queue_iter(self._balance_queue):
             yield u
 
     async def account_summary_updates(self) -> AsyncIterator[AccountSummaryUpdate]:
@@ -1756,21 +1727,6 @@ class GodarkClient:
                 _call_user_callback(cb, parsed)
             return
 
-        if isinstance(parsed, SystemHealthUpdate):
-            self._bounded_put(self._system_health_queue, parsed)
-            for cb in self._system_health_callbacks:
-                _call_user_callback(cb, parsed)
-            return
-
-        if isinstance(parsed, BalanceAndPositionPush):
-            if parsed.balance is not None:
-                self._bounded_put(self._balance_queue, parsed.balance)
-                for cb in self._balance_callbacks:
-                    _call_user_callback(cb, parsed.balance)
-            if parsed.positions is not None:
-                self._dispatch_sequencer_push(parsed.positions)
-            return
-
         if isinstance(parsed, AccountSummaryUpdate):
             self._dispatch_account_summary(parsed)
             return
@@ -1806,7 +1762,6 @@ class GodarkClient:
             OrderStatus.REJECTED,
             OrderStatus.FILLED,
             OrderStatus.CANCELLED,
-            OrderStatus.TRIGGERED,
         }
 
     def _register_place_outcome_waiter(self) -> dict[str, Any]:

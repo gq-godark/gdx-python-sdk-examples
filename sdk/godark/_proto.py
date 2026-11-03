@@ -12,8 +12,8 @@ _GENERATED_DIR = os.path.join(os.path.dirname(__file__), "_generated")
 if _GENERATED_DIR not in sys.path:
     sys.path.insert(0, _GENERATED_DIR)
 
+from gdx.common.v1 import types_pb2 as common_pb2  # noqa: E402
 from gdx.edge.v1 import edge_pb2  # noqa: E402
-from gdx.health.v1 import health_pb2  # noqa: E402
 from gdx.sequencer.v1 import sequencer_pb2  # noqa: E402
 
 from . import _identity  # noqa: E402
@@ -38,8 +38,6 @@ from .order_error_code import make_order_error_from_json  # noqa: E402
 from .types import (  # noqa: E402
     AccountSummary,
     AccountSummaryUpdate,
-    BalanceAndPositionPush,
-    BalanceUpdate,
     FundingRateUpdate,
     LeverageSetting,
     LeverageSettings,
@@ -51,7 +49,6 @@ from .types import (  # noqa: E402
     PositionRow,
     PositionsSnapshot,
     PositionsSnapshotSource,
-    SystemHealthUpdate,
     TpslUpdate,
     UnknownSequencerPush,
 )
@@ -230,8 +227,6 @@ def build_place_order_proto(
         place.correlation_id = correlation_id_body_bytes(correlation_id_bytes)
     if opts.peg_offset_bps is not None:
         place.peg_offset_bps = opts.peg_offset_bps
-    if opts.trigger_price is not None:
-        place.trigger_price = format_decimal(opts.trigger_price, scale.price_decimals)
     if opts.take_profit_price is not None:
         place.take_profit_price = format_decimal(opts.take_profit_price, scale.price_decimals)
     if opts.stop_loss_price is not None:
@@ -294,7 +289,6 @@ def build_modify_order_proto(
     symbol_id: int,
     new_price: str | None = None,
     new_quantity: str | None = None,
-    new_trigger_price: str | None = None,
     correlation_id_bytes: bytes = b"",
     *,
     scale: InstrumentDecimals,
@@ -310,8 +304,6 @@ def build_modify_order_proto(
         modify.new_price = format_decimal(new_price, scale.price_decimals)
     if new_quantity is not None:
         modify.new_quantity = format_decimal(new_quantity, scale.quantity_decimals)
-    if new_trigger_price is not None:
-        modify.new_trigger_price = format_decimal(new_trigger_price, scale.price_decimals)
 
     return modify.SerializeToString()
 
@@ -763,7 +755,6 @@ def parse_mass_quote_ack(data: bytes) -> dict[str, Any]:
         )
     out: dict[str, Any] = {
         "type": "mass_quote_ack",
-        "node_id": a.node_id,
         "sequence": a.sequence,
         "correlation_id": a.correlation_id,
         "results": results,
@@ -795,7 +786,6 @@ def parse_batch_cancel_ack(data: bytes) -> dict[str, Any]:
         )
     out: dict[str, Any] = {
         "type": "batch_cancel_ack",
-        "node_id": a.node_id,
         "sequence": a.sequence,
         "correlation_id": a.correlation_id,
         "results": results,
@@ -819,7 +809,6 @@ def parse_batch_modify_ack(data: bytes) -> dict[str, Any]:
         )
     out: dict[str, Any] = {
         "type": "batch_modify_ack",
-        "node_id": a.node_id,
         "sequence": a.sequence,
         "correlation_id": a.correlation_id,
         "results": results,
@@ -940,14 +929,8 @@ def parse_order_update_proto(data: bytes) -> OrderUpdate:
         realized_pnl=realized_pnl,
         avg_fill_price=avg_fill_price,
         trading_fee=trading_fee,
-        triggered_order_id=(
-            str(msg.triggered_order_id)
-            if msg.HasField("triggered_order_id") and msg.triggered_order_id
-            else None
-        ),
         take_profit=msg.take_profit if msg.HasField("take_profit") else None,
         stop_loss=msg.stop_loss if msg.HasField("stop_loss") else None,
-        trigger_price=msg.trigger_price if msg.HasField("trigger_price") else None,
         peg_offset_bps=int(msg.peg_offset_bps) if msg.HasField("peg_offset_bps") else None,
     )
 
@@ -982,20 +965,13 @@ def parse_position_row_proto(row: sequencer_pb2.PositionRow) -> PositionRow:
     )
 
 
-_TPSL_STATUS_FROM_PROTO = {
-    1: "PENDING",
-    2: "ACTIVE",
-    3: "TRIGGERED",
-    4: "CANCELLED",
-}
-_CLOSE_REASON_FROM_PROTO = {
-    1: "MANUAL",
-    2: "TAKE_PROFIT",
-    3: "STOP_LOSS",
-    4: "ADL",
-    5: "LIQUIDATION",
-    6: "WIND_DOWN",
-}
+def _enum_names(enum: Any, prefix: str) -> dict[int, str]:
+    """Value -> name without ``prefix`` for a generated enum, minus UNSPECIFIED (0)."""
+    return {v: n.removeprefix(prefix) for n, v in enum.items() if v}
+
+
+_TPSL_STATUS_FROM_PROTO = _enum_names(common_pb2.TpslStatus, "TPSL_STATUS_")
+_CLOSE_REASON_FROM_PROTO = _enum_names(common_pb2.CloseReason, "CLOSE_REASON_")
 
 
 def _optional_text(msg: Any, field: str) -> str | None:
@@ -1055,7 +1031,6 @@ def parse_order_row_proto(row: sequencer_pb2.OrderRow) -> OrderRow:
         tpsl_status=tpsl_status,
         close_reason=close_reason,
         peg_offset_bps=int(row.peg_offset_bps) if row.HasField("peg_offset_bps") else None,
-        trigger_price=_optional_text(row, "trigger_price"),
         avg_fill_price=_optional_text(row, "avg_fill_price"),
         cancel_reason=cancel_reason,
         reject_reason_code=(
@@ -1067,16 +1042,11 @@ def parse_order_row_proto(row: sequencer_pb2.OrderRow) -> OrderRow:
             int(row.terminal_timestamp) if row.HasField("terminal_timestamp") else None
         ),
         client_order_id=_optional_text(row, "client_order_id"),
-        triggered_order_id=(
-            str(row.triggered_order_id)
-            if row.HasField("triggered_order_id") and row.triggered_order_id
-            else None
-        ),
     )
 
 
-_TPSL_LEG_FROM_PROTO = {1: "TAKE_PROFIT", 2: "STOP_LOSS"}
-_TPSL_KIND_FROM_PROTO = {1: "ORDER", 2: "POSITION"}
+_TPSL_LEG_FROM_PROTO = _enum_names(common_pb2.TpslLeg, "TPSL_LEG_")
+_TPSL_KIND_FROM_PROTO = _enum_names(common_pb2.TpslKind, "TPSL_KIND_")
 
 
 def parse_tpsl_update_proto(msg: sequencer_pb2.TpslUpdate) -> TpslUpdate:
@@ -1140,7 +1110,6 @@ def _open_order_row_from_proto(r: sequencer_pb2.OpenOrderRow) -> OpenOrderRow:
             _CLOSE_REASON_FROM_PROTO.get(r.close_reason) if r.HasField("close_reason") else None
         ),
         peg_offset_bps=int(r.peg_offset_bps) if r.HasField("peg_offset_bps") else None,
-        trigger_price=_optional_text(r, "trigger_price"),
     )
 
 
@@ -1215,35 +1184,10 @@ def parse_positions_snapshot_proto(msg: sequencer_pb2.PositionsSnapshot) -> Posi
     )
 
 
-def parse_system_health_proto(msg: health_pb2.HealthReport) -> SystemHealthUpdate:
-    return SystemHealthUpdate(
-        component_id=msg.component_id,
-        state=int(msg.state),
-        serving=bool(msg.serving),
-        cause=msg.cause,
-        updated_at_nanos=int(msg.updated_at_nanos),
-        sequence=int(msg.sequence),
-        schema_version=int(msg.schema_version),
-    )
-
-
-def parse_balance_update_proto(msg: sequencer_pb2.BalanceUpdateMessage) -> BalanceUpdate:
-    return BalanceUpdate(
-        account=_account_bytes_to_str(msg.account),
-        balance_raw=int(msg.balance_raw),
-        timestamp=int(msg.timestamp),
-        balance=msg.balance,
-        signed_balance_8dp=int(msg.signed_balance_8dp),
-        free_collateral_8dp=int(msg.free_collateral_8dp),
-    )
-
-
 SequencerPush: TypeAlias = (
     OrderUpdate
     | TpslUpdate
     | PositionsSnapshot
-    | SystemHealthUpdate
-    | BalanceAndPositionPush
     | LeverageSettings
     | AccountSummaryUpdate
     | UnknownSequencerPush
@@ -1342,21 +1286,6 @@ def parse_sequencer_to_edge_message(data: bytes, message_type: str | None = None
         msg = sequencer_pb2.PositionsSnapshot()
         msg.ParseFromString(data)
         return parse_positions_snapshot_proto(msg)
-    if mt == "system_health":
-        msg = health_pb2.HealthReport()
-        msg.ParseFromString(data)
-        return parse_system_health_proto(msg)
-    if mt == "balance_and_position":
-        msg = sequencer_pb2.BalanceAndPosition()
-        msg.ParseFromString(data)
-        return BalanceAndPositionPush(
-            event_type=msg.event_type,
-            server_timestamp=msg.server_timestamp,
-            balance=parse_balance_update_proto(msg.bal_data) if msg.HasField("bal_data") else None,
-            positions=parse_positions_snapshot_proto(msg.pos_data)
-            if msg.HasField("pos_data")
-            else None,
-        )
     if mt == "leverage_settings":
         msg = sequencer_pb2.LeverageSettings()
         msg.ParseFromString(data)

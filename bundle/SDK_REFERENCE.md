@@ -97,7 +97,7 @@ helper loads it from the repo root; OS environment variables win over `.env` val
 ### Trading commands
 
 Prices and sizes (`quantity`, `price`, `min_fill_size`, `quote_notional`,
-`trigger_price`, TP/SL, `new_price` / `new_quantity` / `new_trigger_price`,
+TP/SL, `new_price` / `new_quantity`,
 mass-quote legs) are **decimal strings only** (e.g. `"67500.0"`, `"0.01"`).
 Passing `int`, `float`, or `bool` raises `TypeError` — there is no numeric
 coercion before seal.
@@ -106,8 +106,8 @@ coercion before seal.
 |--------|-----------|---------|
 | `place_order` | `async def place_order(symbol, side, order_type, quantity=None, price=None, time_in_force="GTC", aon=False, min_fill_size=None, expiry_time=None, confirmation="book", options=None, client_order_id=None) -> OrderAck` | Place encrypted order; raises `OrderError` on rejection |
 | `update_leverage` | `async def update_leverage(symbol: str, leverage: int) -> OrderAck` | Set per-symbol account leverage (place/mass_quote inherit this) |
-| `cancel_order` | `async def cancel_order(order_id: str, symbol: str = "BTC-USDC-PERP") -> OrderAck` | Cancel by numeric id (passed as string) |
-| `modify_order` | `async def modify_order(order_id: str, symbol="BTC-USDC-PERP", new_price=None, new_quantity=None, new_trigger_price=None) -> OrderAck` | Amend price, quantity, and/or stop trigger |
+| `cancel_order` | `async def cancel_order(order_id: str, symbol: str) -> OrderAck` | Cancel by numeric id (passed as string) |
+| `modify_order` | `async def modify_order(order_id: str, symbol: str, new_price=None, new_quantity=None) -> OrderAck` | Amend price and/or quantity |
 | `mass_quote` | `async def mass_quote(symbol, legs, post_only=None) -> MassQuoteAck` | Bulk cancel-replace ladder (up to 20 legs) |
 
 `side`, `order_type`, and `time_in_force` accept either the typed enum
@@ -124,7 +124,7 @@ live or finished id (24 h) returns the original order.
 |--------|---------|
 | `get_order(order_id)` | Encrypted Get Order by venue id → `OrderRow` |
 | `get_order_by_client_id(client_order_id)` | Encrypted Get Order by client id → `OrderRow` |
-| `cancel_order_by_client_id(client_order_id)` | Get Order, then cancel on the row's own symbol. A FILLED, CANCELLED, REJECTED, or TRIGGERED row raises `OrderError` and sends no cancel |
+| `cancel_order_by_client_id(client_order_id)` | Get Order, then cancel on the row's own symbol. A FILLED, CANCELLED, or REJECTED row raises `OrderError` and sends no cancel |
 
 Unknown ids and orders of another account are both `ORDER_NOT_FOUND`.
 
@@ -132,8 +132,7 @@ If a place times out, the socket drops, or REST returns HTTP 408 or
 500/502/503/504 before a definitive ack, and a client id was set, the SDK runs
 Get Order by that id:
 
-- A live or terminal row is the placed order. A `TRIGGERED` stop parent counts
-  as placed; `triggered_order_id` is the child.
+- A live or terminal row is the placed order.
 - A `REJECTED` row (order id `"0"`) raises `OrderError` with the catalog name,
   for example `PRICE_DEVIATION_TOO_LARGE`. The client id may be reused.
 - `ORDER_NOT_FOUND` raises `OrderError(error_code="ORDER_NOT_FOUND")`: safe to
@@ -143,7 +142,7 @@ Get Order by that id:
 Without a client id, an unknown outcome raises `UnknownOutcome`. Disconnect does
 not cancel resting orders.
 
-`slippage_bps` is accepted only on `MARKET` and `STOP_MARKET`. `PEG` is not
+`slippage_bps` is accepted only on `MARKET`. `PEG` is not
 post-only; do not set `post_only` on a pegged order.
 
 ### Streams (subscribe / unsubscribe)
@@ -177,8 +176,6 @@ other push the sequencer can emit on the trading WebSocket:
 
 ```python
 client.on_positions_snapshot(on_snapshot)
-client.on_system_health(on_health)
-client.on_balance_update(on_balance)
 client.on_account_summary(on_account)
 client.on_funding_rate_update(on_funding)
 ```
@@ -188,8 +185,6 @@ client.on_funding_rate_update(on_funding)
 | `on_order_update(cb)` | `OrderUpdate` |
 | `on_tpsl_update(cb)` | `TpslUpdate` |
 | `on_positions_snapshot(cb)` | `PositionsSnapshot` |
-| `on_system_health(cb)` | `SystemHealthUpdate` |
-| `on_balance_update(cb)` | `BalanceUpdate` |
 | `on_funding_rate_update(cb)` | `FundingRateUpdate` |
 | `on_account_summary(cb)` | `AccountSummaryUpdate` |
 | `on_reconnect(cb)` | `()` (no payload) |
@@ -212,8 +207,6 @@ async for u in client.order_updates():
 | `order_updates()` | `OrderUpdate` |
 | `tpsl_updates()` | `TpslUpdate` |
 | `positions_snapshots()` | `PositionsSnapshot` |
-| `system_health_updates()` | `SystemHealthUpdate` |
-| `balance_updates()` | `BalanceUpdate` |
 | `account_summary_updates()` | `AccountSummaryUpdate` |
 | `funding_rate_updates()` | `FundingRateUpdate` |
 
@@ -223,7 +216,7 @@ logged — this matches the C++ SDK's behaviour. Both the iterator and the
 matching `on_*` callback fire for the same item.
 
 
-> **Note:** There is no per-fill `position_update` stream on the wire. Positions arrive as `PositionsSnapshot` (and rows inside `balance_and_position`).
+> **Note:** There is no per-fill `position_update` stream on the wire. Positions arrive as `PositionsSnapshot`.
 
 ### Push-payload reference
 
@@ -231,8 +224,6 @@ matching `on_*` callback fire for the same item.
 |------|------------------|-------------|
 | `PositionsSnapshot` | `rows: tuple[PositionRow, …]` (`symbol_id, side, size, entry_price, leverage, mark_price, unrealized_pnl, notional, mark_publish_time_sec`), `source` (`INITIAL` / `PERIODIC` / `EVENT`), `server_timestamp`, `as_of_tx` | Hydrate the open-positions table on connect; refresh every ~5s |
 | `AccountSummaryUpdate` | `account`, `server_timestamp`, `summary: AccountSummary \| None`, `as_of_tx` | Show account totals. `summary is None` means the totals are not known yet (not zeros) |
-| `SystemHealthUpdate` | `component_id`, `state`, `serving`, `cause`, `updated_at_nanos`, `sequence`, `schema_version` | One component's health report; pause submissions while a component you depend on is not `serving` |
-| `BalanceUpdate` | `balance_raw` (raw lamports-style integer), `timestamp` | Refresh wallet/equity widget after each fill or settlement (delivered from the `balance_and_position` push) |
 | `FundingRateUpdate` | `symbol_id`, `funding_rate`, `last_funding_rate`, `timestamp` | Update funding ticker / book metadata |
 
 ### Concurrency rule
@@ -302,12 +293,12 @@ on a summary and a `PositionsSnapshot` means the same state.
 Get Order result: `order_id`, `symbol_id`, `side`, `order_type`, `status`,
 `price`, `quantity`, `filled_qty`, `remaining_qty`, `time_in_force`, `leverage`,
 `timestamp`, `client_order_id`, `reject_reason_code`, `avg_fill_price`,
-`trading_fee`, `realized_pnl`, `triggered_order_id`, and other optional fields.
+`trading_fee`, `realized_pnl`, and other optional fields.
 `order_id` is `"0"` only on a `REJECTED` row.
 
 ### Other push payloads
 
-`SystemHealthUpdate`, `BalanceUpdate`, `AccountSummaryUpdate`, `FundingRateUpdate` — fields listed in the *Push-payload reference* table above.
+`AccountSummaryUpdate`, `FundingRateUpdate` — fields listed in the *Push-payload reference* table above.
 
 ### UnknownSequencerPush
 
@@ -323,9 +314,9 @@ name (e.g. `Side.SELL == "SELL"`, `str(OrderType.LIMIT) == "OrderType.LIMIT"`,
 `OrderType.LIMIT.value == "LIMIT"`).
 
 - `Side`: `BUY`, `SELL`
-- `OrderType`: `MARKET`, `LIMIT`, `PEG`, `STOP_MARKET`, `STOP_LIMIT`
+- `OrderType`: `MARKET`, `LIMIT`, `PEG`
 - `TimeInForce`: `GTC`, `IOC`, `FOK`, `GTD`
-- `OrderStatus`: `NEW`, `PARTIALLY_FILLED`, `FILLED`, `CANCELLED`, `REJECTED`, `TRIGGERED`
+- `OrderStatus`: `NEW`, `PARTIALLY_FILLED`, `FILLED`, `CANCELLED`, `REJECTED`
 - `OrderUpdateType`: `OPEN`, `FILLED`, `PARTIALLY_FILLED`, `CANCELLED`, `REJECTED`, `MODIFIED`, `CANCEL_REJECTED`, `MODIFY_REJECTED`, `ACK`
 
 An unknown wire status decodes to `None` on `OrderUpdate` (empty string on
@@ -333,7 +324,7 @@ An unknown wire status decodes to `None` on `OrderUpdate` (empty string on
 - `CancelReason`: `USER_REQUESTED`, `IOC_REMAINDER`, `FOK_NOT_FILLED`, `EXPIRED`, `SYSTEM`, `ADL`, `LIQUIDATED_CANCELED`, `MARGIN_CANCELED`, `REDUCE_ONLY`, `STP_EXPIRE_TAKER`, `STP_CANCEL_RESTING`, `MIN_FILL_REMAINDER`
 - `PositionsSnapshotSource`: `UNSPECIFIED`, `INITIAL`, `PERIODIC`, `EVENT`
 
-`PlaceOrderOptions` (`options` on `place_order`) includes `reduce_only`, `post_only`, `stp_mode`, `peg_offset_bps`, `trigger_price`, `take_profit_price`, `stop_loss_price`, `slippage_bps`, and `quote_notional`. `trigger_price`, `take_profit_price`, `stop_loss_price`, and `quote_notional` are decimal strings; `int` / `float` / `bool` raise `TypeError`. `slippage_bps` applies only to `MARKET` and `STOP_MARKET` (integer basis points). Omit it to use the venue max walk cap. Use `quote_notional` instead of `quantity` for quote-sized orders; exactly one size intent is required. `PEG` pegs to the Pyth oracle mark and is not a post-only order.
+`PlaceOrderOptions` (`options` on `place_order`) includes `reduce_only`, `post_only`, `stp_mode`, `peg_offset_bps`, `take_profit_price`, `stop_loss_price`, `slippage_bps`, and `quote_notional`. `take_profit_price`, `stop_loss_price`, and `quote_notional` are decimal strings; `int` / `float` / `bool` raise `TypeError`. `slippage_bps` applies only to `MARKET` (integer basis points). Omit it to use the venue max walk cap. Use `quote_notional` instead of `quantity` for quote-sized orders; exactly one size intent is required. `PEG` pegs to the Pyth oracle mark and is not a post-only order.
 
 ## Errors
 

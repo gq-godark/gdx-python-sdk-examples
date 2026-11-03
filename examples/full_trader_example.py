@@ -26,7 +26,6 @@ from trade_safety import (
 
 from godark import (
     AccountSummaryUpdate,
-    BalanceUpdate,
     Environment,
     FundingRateUpdate,
     GodarkClient,
@@ -37,7 +36,6 @@ from godark import (
     PlaceOrderOptions,
     PositionsSnapshot,
     Side,
-    SystemHealthUpdate,
     TimeInForce,
     TransportConfig,
 )
@@ -121,17 +119,6 @@ async def main() -> int:
                 flush=True,
             )
 
-    def on_health(h: SystemHealthUpdate) -> None:
-        bump("system_health")
-        print(
-            f"HEALTH component={h.component_id}  state={h.state}  serving={h.serving}  cause={h.cause}",
-            flush=True,
-        )
-
-    def on_bal(b: BalanceUpdate) -> None:
-        bump("balance_update")
-        print(f"BAL    balance_raw={b.balance_raw}", flush=True)
-
     def on_account(a: AccountSummaryUpdate) -> None:
         bump("account_summary")
         if a.summary is not None:
@@ -158,8 +145,6 @@ async def main() -> int:
 
     client.on_order_update(on_order)
     client.on_positions_snapshot(on_snap)
-    client.on_system_health(on_health)
-    client.on_balance_update(on_bal)
     client.on_account_summary(on_account)
     client.on_funding_rate_update(on_fund)
     client.on_leverage_settings(on_lev)
@@ -356,8 +341,7 @@ async def main() -> int:
     print(
         "  Callback push counts:",
         f"orders={counts['order_update']} "
-        f"snapshots={counts['positions_snapshot']} health={counts['system_health']} "
-        f"balance={counts['balance_update']} account={counts['account_summary']} "
+        f"snapshots={counts['positions_snapshot']} account={counts['account_summary']} "
         f"funding={counts['funding_rate']} "
         f"leverage={counts['leverage_settings']}",
         flush=True,

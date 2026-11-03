@@ -104,7 +104,6 @@ class PlaceOrderOptions:
     post_only: bool = False
     stp_mode: str = "UNSPECIFIED"
     peg_offset_bps: int | None = None
-    trigger_price: str | None = None
     take_profit_price: str | None = None
     stop_loss_price: str | None = None
     slippage_bps: int | None = None
@@ -144,11 +143,8 @@ class OrderUpdate:
     #: Trading fee on fills as an exact decimal string. Negative values are
     #: maker rebates. Omitted when absent on the wire.
     trading_fee: str | None = None
-    #: Venue id of the child spawned when a stop parent becomes TRIGGERED.
-    triggered_order_id: str | None = None
     take_profit: str | None = None
     stop_loss: str | None = None
-    trigger_price: str | None = None
     peg_offset_bps: int | None = None
 
 
@@ -207,29 +203,6 @@ class PositionsSnapshot:
     correlation_id: int | None = None
     #: Same value as ``AccountSummaryUpdate.as_of_tx`` means the same state.
     as_of_tx: int = 0
-
-
-@dataclass(frozen=True)
-class SystemHealthUpdate:
-    """One component's health report. ``state`` is the ``HealthState`` number."""
-
-    component_id: str
-    state: int
-    serving: bool
-    cause: str
-    updated_at_nanos: int
-    sequence: int
-    schema_version: int
-
-
-@dataclass(frozen=True)
-class BalanceUpdate:
-    account: str
-    balance_raw: int
-    timestamp: int
-    balance: str = ""
-    signed_balance_8dp: int = 0
-    free_collateral_8dp: int = 0
 
 
 @dataclass(frozen=True)
@@ -311,7 +284,6 @@ class OrderRow:
     tpsl_status: str | None = None
     close_reason: str | None = None
     peg_offset_bps: int | None = None
-    trigger_price: str | None = None
     avg_fill_price: str | None = None
     cancel_reason: str | None = None
     reject_reason_code: int | None = None
@@ -319,8 +291,6 @@ class OrderRow:
     trading_fee: str | None = None
     terminal_timestamp: int | None = None
     client_order_id: str | None = None
-    #: Venue id of the child spawned when this stop parent became TRIGGERED.
-    triggered_order_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -348,7 +318,6 @@ class OpenOrderRow:
     tpsl_status: str | None = None
     close_reason: str | None = None
     peg_offset_bps: int | None = None
-    trigger_price: str | None = None
 
 
 @dataclass(frozen=True)
@@ -358,16 +327,6 @@ class OpenOrdersSnapshot:
     rows: tuple[OpenOrderRow, ...]
     server_timestamp: int = 0
     correlation_id: int = 0
-
-
-@dataclass(frozen=True)
-class BalanceAndPositionPush:
-    """Atomic fill / settlement / liquidation push: new balance and positions."""
-
-    event_type: str
-    server_timestamp: int
-    balance: BalanceUpdate | None = None
-    positions: PositionsSnapshot | None = None
 
 
 @dataclass(frozen=True)
