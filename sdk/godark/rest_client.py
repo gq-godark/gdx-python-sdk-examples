@@ -662,7 +662,7 @@ class GodarkRestClient:
         """``GET /api/v1/history/records``. Returns sealed envelopes, not plaintext.
 
         Pass each envelope and the account viewing private key to
-        ``godark._history.open_order_history``.
+        ``godark.open_order_history``.
         """
         from ._history import page_from_json
 

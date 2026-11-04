@@ -13,8 +13,8 @@ from dataclasses import dataclass
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from pyhpke.keys.x25519_key import X25519Key
 
-from ._generated.gdx.sequencer.v1 import sequencer_pb2 as pb
 from ._hpke import _SUITE
+from ._proto import sequencer_pb2 as pb
 
 RECORD_DOMAIN = b"gdx-record/v1\0"
 RECIPIENT_USER = 1
