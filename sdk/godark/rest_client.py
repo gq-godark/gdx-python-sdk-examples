@@ -652,6 +652,31 @@ class GodarkRestClient:
         """``GET /api/v1/market-data/volume`` — public 24h volume snapshot (no connect required)."""
         return await self._http.get_volume()
 
+    async def get_history_records(
+        self,
+        kind: str = "order",
+        *,
+        limit: int | None = None,
+        cursor: str | None = None,
+    ):
+        """``GET /api/v1/history/records``. Returns sealed envelopes, not plaintext.
+
+        Pass each envelope and the account viewing private key to
+        ``godark._history.open_order_history``.
+        """
+        from ._history import page_from_json
+
+        params: dict[str, Any] = {"kind": kind}
+        if limit is not None:
+            params["limit"] = limit
+        if cursor:
+            params["cursor"] = cursor
+        response = await self._http._signed("GET", "/api/v1/history/records", params=params)
+        body = response.json()
+        if not isinstance(body, dict):
+            raise ValueError("history response is not an object")
+        return page_from_json(body)
+
     async def update_leverage(self, symbol: str, leverage: int) -> OrderAck:
         """Send encrypted leverage update via ``POST /api/v1/leverage``."""
         symbol_id = self._resolve_symbol(symbol)

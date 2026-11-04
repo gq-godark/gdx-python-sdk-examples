@@ -1621,7 +1621,11 @@ class GodarkClient:
         self._dispatch_encrypted_push_in_order(msg)
 
     def _ack_type_matches_expected(self, message_type: str, expected_ack_type: str) -> bool:
-        return message_type == expected_ack_type
+        # Core answers a refused command (and a Get Order for a missing order)
+        # with a plain encrypted "ack" instead of the typed reply. The
+        # correlation id already binds the reply to its command, and each
+        # parser raises on the refusal.
+        return message_type in (expected_ack_type, "ack")
 
     def _ack_matches_inflight(self, message_type: str, msg: dict) -> bool:
         """Whether this ack may complete the in-flight encrypted command.
