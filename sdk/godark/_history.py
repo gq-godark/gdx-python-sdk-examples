@@ -19,6 +19,74 @@ from ._proto import sequencer_pb2 as pb
 RECORD_DOMAIN = b"gdx-record/v1\0"
 RECIPIENT_USER = 1
 
+VIEWING_KEY_HRP = "gdxview"
+VIEWING_KEY_FORMAT = 1
+_BECH32_CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
+_BECH32M_CONST = 0x2BC830A3
+
+
+@dataclass(frozen=True)
+class ViewingKey:
+    """A viewing key exported from the web app (Settings, Encryption).
+
+    It opens every record sealed to ``key_version`` and cannot trade.
+    """
+
+    account: bytes
+    key_version: int
+    private_key: bytes
+
+
+def _bech32_polymod(values: list[int]) -> int:
+    gen = (0x3B6A57B2, 0x26508E6D, 0x1EA119FA, 0x3D4233DD, 0x2A1462B3)
+    chk = 1
+    for v in values:
+        top = chk >> 25
+        chk = (chk & 0x1FFFFFF) << 5 ^ v
+        for i in range(5):
+            chk ^= gen[i] if (top >> i) & 1 else 0
+    return chk
+
+
+def _bech32m_decode(text: str) -> tuple[str, bytes]:
+    """BIP-350 bech32m decode without the 90-character limit."""
+    if text != text.lower() and text != text.upper():
+        raise ValueError("viewing key mixes upper and lower case")
+    text = text.lower()
+    pos = text.rfind("1")
+    if pos < 1 or pos + 7 > len(text):
+        raise ValueError("viewing key is not bech32m")
+    hrp, data = text[:pos], text[pos + 1 :]
+    try:
+        words = [_BECH32_CHARSET.index(c) for c in data]
+    except ValueError:
+        raise ValueError("viewing key has a character outside bech32m") from None
+    expanded = [ord(c) >> 5 for c in hrp] + [0] + [ord(c) & 31 for c in hrp]
+    if _bech32_polymod(expanded + words) != _BECH32M_CONST:
+        raise ValueError("viewing key checksum does not match")
+    acc, bits, out = 0, 0, bytearray()
+    for w in words[:-6]:
+        acc = (acc << 5) | w
+        bits += 5
+        if bits >= 8:
+            bits -= 8
+            out.append((acc >> bits) & 0xFF)
+    if bits >= 5 or (acc & ((1 << bits) - 1)):
+        raise ValueError("viewing key has bad padding")
+    return hrp, bytes(out)
+
+
+def parse_viewing_key(text: str) -> ViewingKey:
+    """Parse the ``gdxview1...`` text: format | account | key_version (u32 BE) | key."""
+    hrp, payload = _bech32m_decode(text.strip())
+    if hrp != VIEWING_KEY_HRP or len(payload) != 69 or payload[0] != VIEWING_KEY_FORMAT:
+        raise ValueError("not a GoDark viewing key")
+    return ViewingKey(
+        account=payload[1:33],
+        key_version=int.from_bytes(payload[33:37], "big"),
+        private_key=payload[37:],
+    )
+
 
 def record_aad(account: bytes, kind: int, log_offset: int, key_version: int) -> bytes:
     if len(account) != 32:

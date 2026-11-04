@@ -1,6 +1,12 @@
 """GoDark Python Trading SDK -- programmatic equivalent of the gdx-web frontend."""
 
-from ._history import HistoryPage, open_order_history, open_sealed_record
+from ._history import (
+    HistoryPage,
+    ViewingKey,
+    open_order_history,
+    open_sealed_record,
+    parse_viewing_key,
+)
 from ._proto import SequencerPush
 from ._transport import TransportConfig
 from .client import Environment, GodarkClient
@@ -77,8 +83,10 @@ __all__ = [
     "GodarkClient",
     "GodarkRestClient",
     "HistoryPage",
+    "ViewingKey",
     "open_order_history",
     "open_sealed_record",
+    "parse_viewing_key",
     "MarketDataClient",
     "PUBLIC_CHANNELS",
     "resolve_market_data_ws_url",

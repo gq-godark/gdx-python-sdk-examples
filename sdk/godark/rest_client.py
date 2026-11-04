@@ -661,8 +661,9 @@ class GodarkRestClient:
     ):
         """``GET /api/v1/history/records``. Returns sealed envelopes, not plaintext.
 
-        Pass each envelope and the account viewing private key to
-        ``godark.open_order_history``.
+        Open each envelope with ``godark.open_order_history(envelope, key.private_key)``,
+        where ``key = godark.parse_viewing_key(text)`` and ``text`` is the
+        ``gdxview1...`` key exported from the web app (Settings, Encryption).
         """
         from ._history import page_from_json
 
