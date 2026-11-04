@@ -9,7 +9,7 @@ from typing import Any
 from godark._generated.gdx.edge.v1 import edge_pb2
 
 from ._hpke import WIRE_VERSION
-from .enums import request_type_to_proto
+from .enums import _RESPONSE_MESSAGE_TYPE_TO_PROTO, request_type_to_proto
 
 
 class DecodedBinary(Enum):
@@ -36,7 +36,7 @@ def encode_hpke_setup_reply(conn_id: int, established: bool) -> bytes:
 
 
 def encrypted_order_request(
-    header: edge_pb2.OrderHeader, encrypted_body: bytes
+    header: edge_pb2.RequestHeader, encrypted_body: bytes
 ) -> edge_pb2.EncryptedEdgeRequest:
     return edge_pb2.EncryptedEdgeRequest(
         version=WIRE_VERSION,
@@ -57,25 +57,7 @@ def encode_encrypted_push(resp: edge_pb2.EncryptedEdgeResponse) -> bytes:
     return frame.SerializeToString()
 
 
-_MESSAGE_TYPE_NAMES = {
-    1: "order_update",
-    2: "system_health",
-    3: "ack",
-    4: "open_orders_snapshot",
-    5: "positions_snapshot",
-    6: "balance_and_position",
-    7: "account_summary_update",
-    8: "mass_quote_ack",
-    9: "batch_cancel_ack",
-    10: "batch_modify_ack",
-    11: "tpsl_update",
-    12: "leverage_settings",
-    13: "cancel_all_ack",
-    14: "close_all_ack",
-    15: "reverse_ack",
-    16: "tpsl_ack",
-    17: "get_order",
-}
+_MESSAGE_TYPE_NAMES = {v: k for k, v in _RESPONSE_MESSAGE_TYPE_TO_PROTO.items()}
 
 
 def encrypted_push_to_json(push: edge_pb2.EncryptedEdgeResponse) -> dict[str, Any] | None:
@@ -85,13 +67,11 @@ def encrypted_push_to_json(push: edge_pb2.EncryptedEdgeResponse) -> dict[str, An
     message_type = _MESSAGE_TYPE_NAMES.get(h.message_type, "unknown")
     if not h.correlation_id:
         corr: str | None = None
+    elif len(h.correlation_id) != 16:
+        return None
     else:
-        buf = bytearray(16)
-        raw = h.correlation_id
-        n = min(len(raw), 16)
-        # Right-align the last n bytes, matching the JS encrypted-push decoder.
-        buf[16 - n :] = raw[-n:]
-        corr = f"{int.from_bytes(buf, 'big'):032x}"
+        # Decimal, like the edge's JSON correlation ids, so every reader parses it one way.
+        corr = str(int.from_bytes(h.correlation_id, "big"))
     return {
         "type": "encrypted_push",
         "message_type": message_type,
@@ -125,22 +105,29 @@ def decode_binary_frame(data: bytes) -> tuple[DecodedBinary, Any]:
     return DecodedBinary.IGNORED, None
 
 
-def build_order_header_proto(
+def build_request_header(
     *,
     account: bytes,
-    symbol_id: int,
+    symbol_id: int | None,
     request_type_str: str,
     nonce: int,
     body_length: int,
     correlation_id: bytes,
     conn_id: int,
-) -> edge_pb2.OrderHeader:
-    return edge_pb2.OrderHeader(
+) -> edge_pb2.RequestHeader:
+    """Cleartext header of an encrypted request. Its serialized bytes are the AAD.
+
+    ``symbol_id`` is the partition key from :func:`godark.enums.header_symbol_for`;
+    ``None`` leaves it unset for the account lane.
+    """
+    header = edge_pb2.RequestHeader(
         account=account,
-        symbol_id=symbol_id,
         request_type=request_type_to_proto(request_type_str),
         nonce=nonce,
         body_length=body_length,
         correlation_id=correlation_id,
         conn_id=conn_id,
     )
+    if symbol_id is not None:
+        header.symbol_id = symbol_id
+    return header

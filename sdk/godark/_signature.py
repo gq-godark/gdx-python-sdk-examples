@@ -15,9 +15,6 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import load_pem_private_key
 
-# Largest clock difference the edge accepts (``MAX_CLOCK_SKEW_MS``).
-MAX_CLOCK_SKEW_MS = 5_000
-
 
 def load_private_key(material: str) -> Ed25519PrivateKey:
     """Load an Ed25519 PKCS#8 PEM from a string or a filesystem path.

@@ -56,7 +56,7 @@ REST over `{timestamp}{METHOD}{path}{body}`. There is no passphrase or API secre
 Optional:
 
 - `GODARK_EDGE_URL` — override the edge URL (default: public testnet `wss://api.godark-dex.com` via the SDK Testnet environment preset).
-- `GDX_HPKE_STATIC_PUBLIC_KEY` — sequencer HPKE static public key (64 hex). Required for **localnet/devnet** encrypted trading Aliases: `GDX_HPKE_STATIC_PUBKEY`, `GODARK_HPKE_STATIC_PUBLIC_KEY`, `VITE_GDX_HPKE_STATIC_PUBKEY`.
+- `GDX_HPKE_STATIC_PUBLIC_KEY` — sequencer HPKE static public key (64 hex). Required for **localnet**. Devnet and testnet use the baked pin unless this is set. Also read: `GODARK_HPKE_STATIC_PUBLIC_KEY`.
 
 REST does not learn the account from the edge. Set `GODARK_ACCOUNT` to the
 account the API key belongs to. The local stack account is
@@ -84,7 +84,7 @@ The trading samples need a mark. Set `GODARK_E2E_PRICE` to the current BTC mark
 when the account has no position and open interest is zero. Prices are rounded
 to the BTC `tick_size` from `GET /api/v1/instruments` (0.5 on localnet).
 
-Fund the default user: `gdx fund 00000000-0000-4000-8000-000000000001`. Copy `VITE_GDX_HPKE_STATIC_PUBKEY` from `gdx-web/.env.localnet` if your pin differs.
+Fund the account with `gdx fund` and the base58 account id, for example `4uQeVj5tqViQh7yWWGStvkEG1Zmhx6uasJtWCJziofM`. Set `GDX_HPKE_STATIC_PUBLIC_KEY` to the localnet sequencer key if your pin differs.
 
 ## Install
 
@@ -125,7 +125,7 @@ bash scripts/package.sh
 
 ## Follow the current SDK
 
-Prices, sizes, quote notional, min fill, trigger, take-profit, and stop-loss are **strings**. `int`, `float`, and `bool` raise `TypeError`.
+Prices, sizes, quote notional, min fill, take-profit, and stop-loss are **strings**. `int`, `float`, and `bool` raise `TypeError`.
 
 Key-pair WebSocket login signs `{timestamp}GET/ws/v1` with Ed25519 and sends `api_key`, timestamp, and signature. It does not mint or use a REST access token. Protected REST signs every request the same way: `API-Key`, `API-Timestamp` (unix milliseconds), and `API-Signature` (base64). The message is `{timestamp_ms}{METHOD}{path including query}{raw body}`. `GET /api/v1/time`, `/instruments`, and `/rate-limits` stay unsigned. There is no `POST /api/v1/auth/token`.
 
@@ -133,7 +133,7 @@ Key-pair WebSocket login signs `{timestamp}GET/ws/v1` with Ed25519 and sends `ap
 
 A bot-generated `client_order_id` is sealed inside the encrypted place. The sequencer owns the live `(account, client_order_id)` mapping. There is no `POST /orders/_register_coid`. If the place outcome is unknown, query Get Order by that client id before retrying, then cancel the returned venue order id. Disconnect does not cancel resting orders.
 
-`slippage_bps` is only for `MARKET` and `STOP_MARKET`. A `PEG` order is not post-only.
+`slippage_bps` is only for `MARKET`. A `PEG` order is not post-only.
 
 `GodarkRestClient` takes `rest_base_url=`. On that client, `place_order` is keyword-only after `side` (`quantity=`, `type=` or `order_type=`, `price=`).
 
@@ -200,7 +200,7 @@ build artifacts) are **not** included.
 
 | Path | Purpose |
 |------|---------|
-| `sdk/` | Vendored `godark` package (`pyproject.toml`, `godark/`, `shared/symbols.json`) |
+| `sdk/` | Vendored `godark` package (`pyproject.toml`, `godark/`) |
 | `wheels/` | Present in **published tarballs** — packaged wheels for `pip install` |
 | `examples/` | Runnable MM scripts (`dotenv.py` helpers live beside them) |
 | `.env.example` | Credential template copied to `.env` |

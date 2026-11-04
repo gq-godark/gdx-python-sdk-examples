@@ -1,5 +1,12 @@
 """GoDark Python Trading SDK -- programmatic equivalent of the gdx-web frontend."""
 
+from ._history import (
+    HistoryPage,
+    ViewingKey,
+    open_order_history,
+    open_sealed_record,
+    parse_viewing_key,
+)
 from ._proto import SequencerPush
 from ._transport import TransportConfig
 from .client import Environment, GodarkClient
@@ -8,7 +15,6 @@ from .enums import (
     OrderStatus,
     OrderType,
     OrderUpdateType,
-    PositionUpdateType,
     Side,
     StpMode,
     TimeInForce,
@@ -29,8 +35,8 @@ from .errors import (
     UnknownOutcome,
 )
 from .market_data import (
+    PUBLIC_CHANNELS,
     MarketDataClient,
-    gomarket_ws_url,
     resolve_market_data_ws_url,
     subscription_callback_key,
 )
@@ -49,8 +55,6 @@ from .order_error_code import (
 from .rest_client import GodarkRestClient
 from .types import (
     AccountSummaryUpdate,
-    Balance,
-    BalanceUpdate,
     BatchCancelAck,
     BatchCancelLegResult,
     BatchModifyAck,
@@ -59,10 +63,8 @@ from .types import (
     FundingRateUpdate,
     LeverageSetting,
     LeverageSettings,
-    MarginAlert,
     MassQuoteAck,
     MassQuoteLegResult,
-    MeProfile,
     OpenOrdersSnapshot,
     OrderAck,
     OrderRow,
@@ -71,11 +73,8 @@ from .types import (
     PositionRow,
     PositionsSnapshot,
     PositionsSnapshotSource,
-    PositionUpdate,
-    SettlementBatchStatus,
-    SettlementUpdate,
-    SystemHealthUpdate,
     TpslAck,
+    TpslUpdate,
     UnknownSequencerPush,
 )
 
@@ -83,8 +82,13 @@ __all__ = [
     "Environment",
     "GodarkClient",
     "GodarkRestClient",
+    "HistoryPage",
+    "ViewingKey",
+    "open_order_history",
+    "open_sealed_record",
+    "parse_viewing_key",
     "MarketDataClient",
-    "gomarket_ws_url",
+    "PUBLIC_CHANNELS",
     "resolve_market_data_ws_url",
     "subscription_callback_key",
     "TransportConfig",
@@ -95,18 +99,15 @@ __all__ = [
     "is_live_order_status",
     "is_terminal_order_status",
     "OrderUpdateType",
-    "PositionUpdateType",
     "CancelReason",
     "StpMode",
     "CountAck",
     "TpslAck",
+    "TpslUpdate",
     "PositionsSnapshotSource",
-    "SettlementBatchStatus",
     "AccountSummaryUpdate",
-    "Balance",
     "LeverageSetting",
     "LeverageSettings",
-    "MeProfile",
     "OpenOrdersSnapshot",
     "OrderAck",
     "OrderRow",
@@ -119,13 +120,8 @@ __all__ = [
     "BatchModifyAck",
     "BatchModifyLegResult",
     "PositionRow",
-    "PositionUpdate",
     "PositionsSnapshot",
-    "SystemHealthUpdate",
-    "BalanceUpdate",
-    "MarginAlert",
     "FundingRateUpdate",
-    "SettlementUpdate",
     "UnknownSequencerPush",
     "SequencerPush",
     "GodarkError",

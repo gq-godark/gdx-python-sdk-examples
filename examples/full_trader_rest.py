@@ -11,7 +11,6 @@ import asyncio
 import sys
 
 from dotenv import get_first, load_dotenv, print_order_error, private_key_material
-from godark import Environment, GodarkClient, GodarkRestClient, Side
 from trade_safety import (
     QTY,
     SYMBOL,
@@ -22,6 +21,8 @@ from trade_safety import (
     read_book,
     resolve_live_mark,
 )
+
+from godark import Environment, GodarkClient, GodarkRestClient, Side
 
 
 async def main() -> int:
@@ -39,11 +40,8 @@ async def main() -> int:
     identity_kwargs: dict = {}
     if account := get_first("GODARK_ACCOUNT", "GDX_ACCOUNT"):
         identity_kwargs["account"] = account
-    elif deprecated_user_uuid := get_first("GODARK_USER_UUID", "GDX_USER_UUID"):
-        # Compatibility only. New integrations should configure GODARK_ACCOUNT.
-        identity_kwargs["user_uuid"] = deprecated_user_uuid
     if kid and private_key:
-        if "account" not in identity_kwargs and "user_uuid" not in identity_kwargs:
+        if "account" not in identity_kwargs:
             print(
                 "Set GODARK_ACCOUNT to the account the API key belongs to. "
                 "The edge does not return it. Local account: "
@@ -109,13 +107,17 @@ async def main() -> int:
                 await asyncio.sleep(1)
                 modify_ack = await client.modify_order(own_id, SYMBOL, new_price=modify_px)
                 if not modify_ack.success:
-                    raise RuntimeError(f"modify failed: {modify_ack.error or modify_ack.error_code}")
+                    raise RuntimeError(
+                        f"modify failed: {modify_ack.error or modify_ack.error_code}"
+                    )
                 print(f"modified order_id={modify_ack.order_id}")
 
                 await asyncio.sleep(1)
                 cancel_ack = await client.cancel_order(own_id, SYMBOL)
                 if not cancel_ack.success:
-                    raise RuntimeError(f"cancel failed: {cancel_ack.error or cancel_ack.error_code}")
+                    raise RuntimeError(
+                        f"cancel failed: {cancel_ack.error or cancel_ack.error_code}"
+                    )
                 print(f"cancelled order_id={cancel_ack.order_id}")
                 cancelled = own_id
                 own_id = None

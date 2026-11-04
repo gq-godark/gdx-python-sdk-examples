@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from enum import Enum
 
+from godark._generated.gdx.common.v1 import types_pb2 as _pb
+
 
 class Side(str, Enum):
     BUY = "BUY"
@@ -12,8 +14,6 @@ class OrderType(str, Enum):
     MARKET = "MARKET"
     LIMIT = "LIMIT"
     PEG = "PEG"
-    STOP_MARKET = "STOP_MARKET"
-    STOP_LIMIT = "STOP_LIMIT"
 
 
 class TimeInForce(str, Enum):
@@ -31,10 +31,10 @@ class StpMode(str, Enum):
 
 
 _STP_MODE_TO_PROTO: dict[str, int] = {
-    "UNSPECIFIED": 0,
-    "CANCEL_RESTING": 1,
-    "CANCEL_AGGRESSOR": 2,
-    "CANCEL_BOTH": 3,
+    "UNSPECIFIED": _pb.STP_MODE_UNSPECIFIED,
+    "CANCEL_RESTING": _pb.STP_MODE_CANCEL_RESTING,
+    "CANCEL_AGGRESSOR": _pb.STP_MODE_CANCEL_AGGRESSOR,
+    "CANCEL_BOTH": _pb.STP_MODE_CANCEL_BOTH,
 }
 
 
@@ -44,7 +44,6 @@ class OrderStatus(str, Enum):
     FILLED = "FILLED"
     CANCELLED = "CANCELLED"
     REJECTED = "REJECTED"
-    TRIGGERED = "TRIGGERED"
 
 
 class OrderUpdateType(str, Enum):
@@ -60,15 +59,6 @@ class OrderUpdateType(str, Enum):
     ACK = "ACK"
 
 
-class PositionUpdateType(str, Enum):
-    SNAPSHOT = "SNAPSHOT"
-    OPEN = "OPEN"
-    INCREASE = "INCREASE"
-    DECREASE = "DECREASE"
-    CLOSE = "CLOSE"
-    FUNDING_APPLIED = "FUNDING_APPLIED"
-
-
 class CancelReason(str, Enum):
     USER_REQUESTED = "USER_REQUESTED"
     IOC_REMAINDER = "IOC_REMAINDER"
@@ -81,6 +71,7 @@ class CancelReason(str, Enum):
     REDUCE_ONLY = "REDUCE_ONLY"
     STP_EXPIRE_TAKER = "STP_EXPIRE_TAKER"
     STP_CANCEL_RESTING = "STP_CANCEL_RESTING"
+    MIN_FILL_REMAINDER = "MIN_FILL_REMAINDER"
 
 
 # ---------------------------------------------------------------------------
@@ -88,54 +79,49 @@ class CancelReason(str, Enum):
 # ---------------------------------------------------------------------------
 
 _SIDE_FROM_PROTO: dict[int, Side] = {
-    1: Side.BUY,
-    2: Side.SELL,
+    _pb.SIDE_BUY: Side.BUY,
+    _pb.SIDE_SELL: Side.SELL,
 }
 
 _ORDER_TYPE_FROM_PROTO: dict[int, OrderType] = {
-    1: OrderType.MARKET,
-    2: OrderType.LIMIT,
-    3: OrderType.PEG,
-    4: OrderType.STOP_MARKET,
-    5: OrderType.STOP_LIMIT,
+    _pb.ORDER_TYPE_MARKET: OrderType.MARKET,
+    _pb.ORDER_TYPE_LIMIT: OrderType.LIMIT,
+    _pb.ORDER_TYPE_PEG: OrderType.PEG,
 }
 
 _TIME_IN_FORCE_FROM_PROTO: dict[int, TimeInForce] = {
-    1: TimeInForce.GTC,
-    2: TimeInForce.IOC,
-    3: TimeInForce.FOK,
-    4: TimeInForce.GTD,
+    _pb.TIME_IN_FORCE_GTC: TimeInForce.GTC,
+    _pb.TIME_IN_FORCE_IOC: TimeInForce.IOC,
+    _pb.TIME_IN_FORCE_FOK: TimeInForce.FOK,
+    _pb.TIME_IN_FORCE_GTD: TimeInForce.GTD,
 }
 
 _ORDER_STATUS_FROM_PROTO: dict[int, OrderStatus] = {
-    1: OrderStatus.NEW,
-    2: OrderStatus.PARTIALLY_FILLED,
-    3: OrderStatus.FILLED,
-    4: OrderStatus.CANCELLED,
-    5: OrderStatus.REJECTED,
-    6: OrderStatus.TRIGGERED,
+    _pb.ORDER_STATUS_NEW: OrderStatus.NEW,
+    _pb.ORDER_STATUS_PARTIALLY_FILLED: OrderStatus.PARTIALLY_FILLED,
+    _pb.ORDER_STATUS_FILLED: OrderStatus.FILLED,
+    _pb.ORDER_STATUS_CANCELLED: OrderStatus.CANCELLED,
+    _pb.ORDER_STATUS_REJECTED: OrderStatus.REJECTED,
 }
 
 _ORDER_UPDATE_TYPE_FROM_PROTO: dict[int, OrderUpdateType] = {
-    1: OrderUpdateType.OPEN,
-    2: OrderUpdateType.FILLED,
-    3: OrderUpdateType.PARTIALLY_FILLED,
-    4: OrderUpdateType.CANCELLED,
-    5: OrderUpdateType.REJECTED,
-    6: OrderUpdateType.MODIFIED,
-    7: OrderUpdateType.CANCEL_REJECTED,
-    8: OrderUpdateType.MODIFY_REJECTED,
-    9: OrderUpdateType.ACK,
+    _pb.ORDER_UPDATE_TYPE_OPEN: OrderUpdateType.OPEN,
+    _pb.ORDER_UPDATE_TYPE_FILLED: OrderUpdateType.FILLED,
+    _pb.ORDER_UPDATE_TYPE_PARTIALLY_FILLED: OrderUpdateType.PARTIALLY_FILLED,
+    _pb.ORDER_UPDATE_TYPE_CANCELLED: OrderUpdateType.CANCELLED,
+    _pb.ORDER_UPDATE_TYPE_REJECTED: OrderUpdateType.REJECTED,
+    _pb.ORDER_UPDATE_TYPE_MODIFIED: OrderUpdateType.MODIFIED,
+    _pb.ORDER_UPDATE_TYPE_CANCEL_REJECTED: OrderUpdateType.CANCEL_REJECTED,
+    _pb.ORDER_UPDATE_TYPE_MODIFY_REJECTED: OrderUpdateType.MODIFY_REJECTED,
+    _pb.ORDER_UPDATE_TYPE_ACK: OrderUpdateType.ACK,
 }
 
-#: Statuses that end an order. A TRIGGERED stop parent is terminal; its child
-#: has its own venue id.
+#: Statuses that end an order.
 TERMINAL_ORDER_STATUSES: frozenset[str] = frozenset(
     {
         OrderStatus.FILLED.value,
         OrderStatus.CANCELLED.value,
         OrderStatus.REJECTED.value,
-        OrderStatus.TRIGGERED.value,
     }
 )
 
@@ -163,27 +149,19 @@ def is_live_order_status(status: str | OrderStatus | None) -> bool:
     return _status_text(status) in LIVE_ORDER_STATUSES
 
 
-_POSITION_UPDATE_TYPE_FROM_PROTO: dict[int, PositionUpdateType] = {
-    1: PositionUpdateType.SNAPSHOT,
-    2: PositionUpdateType.OPEN,
-    3: PositionUpdateType.INCREASE,
-    4: PositionUpdateType.DECREASE,
-    5: PositionUpdateType.CLOSE,
-    6: PositionUpdateType.FUNDING_APPLIED,
-}
-
 _CANCEL_REASON_FROM_PROTO: dict[int, CancelReason] = {
-    1: CancelReason.USER_REQUESTED,
-    2: CancelReason.IOC_REMAINDER,
-    3: CancelReason.FOK_NOT_FILLED,
-    4: CancelReason.EXPIRED,
-    5: CancelReason.SYSTEM,
-    6: CancelReason.ADL,
-    7: CancelReason.LIQUIDATED_CANCELED,
-    8: CancelReason.MARGIN_CANCELED,
-    9: CancelReason.REDUCE_ONLY,
-    10: CancelReason.STP_EXPIRE_TAKER,
-    11: CancelReason.STP_CANCEL_RESTING,
+    _pb.CANCEL_REASON_USER_REQUESTED: CancelReason.USER_REQUESTED,
+    _pb.CANCEL_REASON_IOC_REMAINDER: CancelReason.IOC_REMAINDER,
+    _pb.CANCEL_REASON_FOK_NOT_FILLED: CancelReason.FOK_NOT_FILLED,
+    _pb.CANCEL_REASON_EXPIRED: CancelReason.EXPIRED,
+    _pb.CANCEL_REASON_SYSTEM: CancelReason.SYSTEM,
+    _pb.CANCEL_REASON_ADL: CancelReason.ADL,
+    _pb.CANCEL_REASON_LIQUIDATED_CANCELED: CancelReason.LIQUIDATED_CANCELED,
+    _pb.CANCEL_REASON_MARGIN_CANCELED: CancelReason.MARGIN_CANCELED,
+    _pb.CANCEL_REASON_REDUCE_ONLY: CancelReason.REDUCE_ONLY,
+    _pb.CANCEL_REASON_STP_EXPIRE_TAKER: CancelReason.STP_EXPIRE_TAKER,
+    _pb.CANCEL_REASON_STP_CANCEL_RESTING: CancelReason.STP_CANCEL_RESTING,
+    _pb.CANCEL_REASON_MIN_FILL_REMAINDER: CancelReason.MIN_FILL_REMAINDER,
 }
 
 # ---------------------------------------------------------------------------
@@ -191,72 +169,115 @@ _CANCEL_REASON_FROM_PROTO: dict[int, CancelReason] = {
 # ---------------------------------------------------------------------------
 
 _SIDE_TO_PROTO: dict[str, int] = {
-    "BUY": 1,
-    "SELL": 2,
+    "BUY": _pb.SIDE_BUY,
+    "SELL": _pb.SIDE_SELL,
 }
 
 _ORDER_TYPE_TO_PROTO: dict[str, int] = {
-    "MARKET": 1,
-    "LIMIT": 2,
-    "PEG": 3,
-    "STOP_MARKET": 4,
-    "STOP_LIMIT": 5,
+    "MARKET": _pb.ORDER_TYPE_MARKET,
+    "LIMIT": _pb.ORDER_TYPE_LIMIT,
+    "PEG": _pb.ORDER_TYPE_PEG,
 }
 
 _TIME_IN_FORCE_TO_PROTO: dict[str, int] = {
-    "GTC": 1,
-    "IOC": 2,
-    "FOK": 3,
-    "GTD": 4,
+    "GTC": _pb.TIME_IN_FORCE_GTC,
+    "IOC": _pb.TIME_IN_FORCE_IOC,
+    "FOK": _pb.TIME_IN_FORCE_FOK,
+    "GTD": _pb.TIME_IN_FORCE_GTD,
 }
 
 _REQUEST_TYPE_TO_PROTO: dict[str, int] = {
-    "place": 1,
-    "cancel": 2,
-    "modify": 3,
-    "subscribe": 4,
-    # Legacy alias; wire value is GET_OPEN_ORDERS.
-    "signing": 5,
-    "get_open_orders": 5,
-    # Legacy alias; wire value is ADJUST_MARGIN.
-    "get_order_history": 7,
-    "adjust_margin": 7,
-    "update_leverage": 6,
-    "mass_quote": 8,
-    "batch_cancel": 9,
-    "batch_modify": 10,
-    "cancel_tpsl": 11,
-    "amend_tpsl": 12,
-    "update_margin_mode": 13,
-    "get_positions": 14,
-    "get_account": 15,
-    "get_order": 19,
-    "cancel_all": 16,
-    "close_all": 17,
-    "reverse": 18,
+    name: _pb.RequestType.Value(f"REQUEST_TYPE_{name.upper()}")
+    for name in (
+        "place",
+        "cancel",
+        "modify",
+        "subscribe",
+        "get_open_orders",
+        "update_leverage",
+        "adjust_margin",
+        "mass_quote",
+        "batch_cancel",
+        "batch_modify",
+        "cancel_tpsl",
+        "amend_tpsl",
+        "get_positions",
+        "get_account",
+        "cancel_all",
+        "close_all",
+        "reverse",
+        "get_order",
+        "set_referrer",
+    )
 }
 
+
+class Partition(Enum):
+    """Where core routes a request type (``RequestType::partition``)."""
+
+    #: One market's book. The header names the market.
+    BOOK = "book"
+    #: The account lane. The header names no market.
+    ACCOUNT = "account"
+    #: One market's book, or the account lane for every market.
+    BOOK_OR_ACCOUNT = "book_or_account"
+
+
+_REQUEST_PARTITION: dict[str, Partition] = {
+    "place": Partition.BOOK,
+    "cancel": Partition.BOOK,
+    "modify": Partition.BOOK,
+    "update_leverage": Partition.BOOK,
+    "adjust_margin": Partition.BOOK,
+    "mass_quote": Partition.BOOK,
+    "batch_cancel": Partition.BOOK,
+    "batch_modify": Partition.BOOK,
+    "cancel_tpsl": Partition.BOOK,
+    "amend_tpsl": Partition.BOOK,
+    "reverse": Partition.BOOK,
+    "cancel_all": Partition.BOOK_OR_ACCOUNT,
+    "close_all": Partition.BOOK_OR_ACCOUNT,
+    "subscribe": Partition.ACCOUNT,
+    "get_open_orders": Partition.ACCOUNT,
+    "get_positions": Partition.ACCOUNT,
+    "get_account": Partition.ACCOUNT,
+    "get_order": Partition.ACCOUNT,
+    "set_referrer": Partition.ACCOUNT,
+}
+
+
+def header_symbol_for(request_type: str, symbol_id: int | None) -> int | None:
+    """Header ``symbol_id`` for ``request_type``, or ``None`` for the account lane.
+
+    Core refuses a header whose key does not fit the request type, so the
+    mismatch is raised here before anything is sent.
+    """
+    partition = _REQUEST_PARTITION[request_type]
+    if symbol_id is not None and symbol_id <= 0:
+        raise ValueError(f"{request_type}: symbol id must be positive, got {symbol_id}")
+    if partition is Partition.BOOK and symbol_id is None:
+        raise ValueError(f"{request_type} goes to one market's book and must name it")
+    if partition is Partition.ACCOUNT and symbol_id is not None:
+        raise ValueError(f"{request_type} goes to the account lane and names no market")
+    return symbol_id
+
+
 _RESPONSE_MESSAGE_TYPE_TO_PROTO: dict[str, int] = {
-    "order_update": 1,
-    "system_health": 2,
-    "ack": 3,
-    "open_orders_snapshot": 4,
-    "positions_snapshot": 5,
-    "balance_and_position": 6,
-    "account_summary_update": 7,
-    # Older edge names; same wire value as account_summary_update.
-    "account_margin_update": 7,
-    "account_update": 7,
-    "mass_quote_ack": 8,
-    "batch_cancel_ack": 9,
-    "batch_modify_ack": 10,
-    "tpsl_update": 11,
-    "leverage_settings": 12,
-    "cancel_all_ack": 13,
-    "close_all_ack": 14,
-    "reverse_ack": 15,
-    "tpsl_ack": 16,
-    "get_order": 17,
+    "order_update": _pb.RESPONSE_MESSAGE_TYPE_ORDER_UPDATE,
+    "ack": _pb.RESPONSE_MESSAGE_TYPE_ACK,
+    "open_orders_snapshot": _pb.RESPONSE_MESSAGE_TYPE_OPEN_ORDERS_SNAPSHOT,
+    "positions_snapshot": _pb.RESPONSE_MESSAGE_TYPE_POSITIONS_SNAPSHOT,
+    "account_update": _pb.RESPONSE_MESSAGE_TYPE_ACCOUNT_SUMMARY_UPDATE,
+    "mass_quote_ack": _pb.RESPONSE_MESSAGE_TYPE_MASS_QUOTE_ACK,
+    "batch_cancel_ack": _pb.RESPONSE_MESSAGE_TYPE_BATCH_CANCEL_ACK,
+    "batch_modify_ack": _pb.RESPONSE_MESSAGE_TYPE_BATCH_MODIFY_ACK,
+    "tpsl_update": _pb.RESPONSE_MESSAGE_TYPE_TPSL_UPDATE,
+    "leverage_settings": _pb.RESPONSE_MESSAGE_TYPE_LEVERAGE_SETTINGS,
+    "cancel_all_ack": _pb.RESPONSE_MESSAGE_TYPE_CANCEL_ALL_ACK,
+    "close_all_ack": _pb.RESPONSE_MESSAGE_TYPE_CLOSE_ALL_ACK,
+    "reverse_ack": _pb.RESPONSE_MESSAGE_TYPE_REVERSE_ACK,
+    "tpsl_ack": _pb.RESPONSE_MESSAGE_TYPE_TPSL_ACK,
+    "get_order": _pb.RESPONSE_MESSAGE_TYPE_GET_ORDER,
 }
 
 
@@ -278,10 +299,6 @@ def order_status_from_proto(value: int) -> OrderStatus | None:
 
 def order_update_type_from_proto(value: int) -> OrderUpdateType | None:
     return _ORDER_UPDATE_TYPE_FROM_PROTO.get(value)
-
-
-def position_update_type_from_proto(value: int) -> PositionUpdateType:
-    return _POSITION_UPDATE_TYPE_FROM_PROTO[value]
 
 
 def cancel_reason_from_proto(value: int) -> CancelReason | None:

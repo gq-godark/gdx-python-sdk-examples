@@ -11,7 +11,7 @@ import httpx
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from ._signature import load_private_key, sign_request
-from .errors import RateLimitError, SessionError
+from .errors import GodarkError, RateLimitError, SessionError
 
 
 def _retry_after_ms(response: httpx.Response) -> int | None:
@@ -31,14 +31,22 @@ def _retry_after_ms(response: httpx.Response) -> int | None:
     return int(seconds * 1000)
 
 
-class RestEnvelopeError(Exception):
-    """``code != 0`` in a docs REST envelope."""
+class RestEnvelopeError(GodarkError):
+    """``code != 0`` in a docs REST envelope, with the HTTP status when known."""
 
-    def __init__(self, code: int, message: str | None, request_id: str | None) -> None:
+    def __init__(
+        self,
+        code: int,
+        message: str | None,
+        request_id: str | None,
+        status: int | None = None,
+    ) -> None:
         self.code = code
         self.message = message
         self.request_id = request_id
-        super().__init__(f"code={code} message={message!r}")
+        self.status = status
+        where = f"HTTP {status} " if status is not None else ""
+        super().__init__(f"{where}code={code} message={message!r}")
 
 
 def _unwrap(env: dict[str, Any]) -> dict[str, Any]:
@@ -52,6 +60,23 @@ def _unwrap(env: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(data, dict):
         raise RestEnvelopeError(1500, "missing data object", env.get("request_id"))
     return data
+
+
+def _raise_for_envelope(response: httpx.Response) -> None:
+    """Raise a typed error for a non-2xx reply, keeping the edge code and message."""
+    if response.status_code == 429:
+        raise RateLimitError("rate limited", retry_after_ms=_retry_after_ms(response))
+    if response.status_code < 400:
+        return
+    try:
+        env = response.json()
+    except ValueError:
+        env = None
+    if isinstance(env, dict) and isinstance(env.get("code"), int) and env["code"] != 0:
+        raise RestEnvelopeError(
+            env["code"], env.get("message"), env.get("request_id"), response.status_code
+        )
+    response.raise_for_status()
 
 
 def _json_body(body: Mapping[str, Any]) -> bytes:
@@ -124,56 +149,26 @@ class RestTransport:
             private_key, timestamp_ms, method_up, signed_path, content
         )
         response = await self._client.send(request)
-        if response.status_code == 429:
-            raise RateLimitError(
-                "rate limited",
-                retry_after_ms=_retry_after_ms(response),
-            )
-        response.raise_for_status()
+        _raise_for_envelope(response)
         return response
 
     async def time_public(self) -> dict[str, Any]:
         r = await self._client.get("/api/v1/time")
-        r.raise_for_status()
+        _raise_for_envelope(r)
         return _unwrap(r.json())
 
     async def instruments_public(self) -> dict[str, Any]:
         r = await self._client.get("/api/v1/instruments")
-        r.raise_for_status()
+        _raise_for_envelope(r)
         return _unwrap(r.json())
 
     async def rate_limits_public(self) -> dict[str, Any]:
         r = await self._client.get("/api/v1/rate-limits")
-        r.raise_for_status()
+        _raise_for_envelope(r)
         return _unwrap(r.json())
 
     async def post_encrypted(self, *, path: str, body: Mapping[str, Any]) -> dict[str, Any]:
         r = await self._signed("POST", path, content=_json_body(body))
-        return _unwrap(r.json())
-
-    async def post_encrypted_order(self, *, body: Mapping[str, Any]) -> dict[str, Any]:
-        return await self.post_encrypted(path="/api/v1/orders", body=body)
-
-    async def delete_encrypted_order(
-        self,
-        *,
-        order_id: str,
-        body: Mapping[str, Any],
-    ) -> dict[str, Any]:
-        r = await self._signed("DELETE", f"/api/v1/orders/{order_id}", content=_json_body(body))
-        return _unwrap(r.json())
-
-    async def patch_encrypted_order(
-        self,
-        *,
-        order_id: str,
-        body: Mapping[str, Any],
-    ) -> dict[str, Any]:
-        r = await self._signed("PATCH", f"/api/v1/orders/{order_id}", content=_json_body(body))
-        return _unwrap(r.json())
-
-    async def post_encrypted_leverage(self, *, body: Mapping[str, Any]) -> dict[str, Any]:
-        r = await self._signed("POST", "/api/v1/leverage", content=_json_body(body))
         return _unwrap(r.json())
 
     async def get_funding_rates(self) -> list[Any]:

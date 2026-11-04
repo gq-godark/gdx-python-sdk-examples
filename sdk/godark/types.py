@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import Enum
 
-from .enums import CancelReason, OrderStatus, OrderUpdateType, PositionUpdateType, Side
+from .enums import CancelReason, OrderStatus, OrderUpdateType, Side
 
 
 @dataclass(frozen=True)
@@ -104,7 +104,6 @@ class PlaceOrderOptions:
     post_only: bool = False
     stp_mode: str = "UNSPECIFIED"
     peg_offset_bps: int | None = None
-    trigger_price: str | None = None
     take_profit_price: str | None = None
     stop_loss_price: str | None = None
     slippage_bps: int | None = None
@@ -116,7 +115,8 @@ class OrderUpdate:
     order_id: str
     account: str
     symbol_id: int
-    side: Side
+    #: ``None`` when the wire side is unspecified or unknown to this SDK.
+    side: Side | None
     #: ``None`` when the wire status is unspecified or unknown to this SDK.
     status: OrderStatus | None
     #: ``None`` when the wire update type is unspecified or unknown to this SDK.
@@ -143,28 +143,31 @@ class OrderUpdate:
     #: Trading fee on fills as an exact decimal string. Negative values are
     #: maker rebates. Omitted when absent on the wire.
     trading_fee: str | None = None
-    #: Venue id of the child spawned when a stop parent becomes TRIGGERED.
-    triggered_order_id: str | None = None
-
-    @property
-    def user_uuid(self) -> str:
-        """Deprecated compatibility alias for :attr:`account`."""
-        return self.account
+    take_profit: str | None = None
+    stop_loss: str | None = None
+    peg_offset_bps: int | None = None
 
 
 @dataclass(frozen=True)
-class PositionUpdate:
+class TpslUpdate:
+    """TP/SL lifecycle push (``tpsl_update``) on the ``orders`` channel.
+
+    ``status`` is PENDING, ACTIVE, TRIGGERED or CANCELLED. ``fired_leg`` names
+    the leg (TAKE_PROFIT or STOP_LOSS) that caused a TRIGGERED close. ``kind``
+    is ORDER (parent fill quantity) or POSITION (live size). An unknown wire
+    value is ``None``.
+    """
+
+    parent_order_id: str
     account: str
     symbol_id: int
-    side: Side
-    update_type: PositionUpdateType
-    size: str
-    entry_price: str
-    previous_size: str
-    fill_price: str
-    fill_qty: str
-    correlation_id: int = 0
-    timestamp: int = 0
+    position_side: Side | None
+    take_profit: str | None
+    stop_loss: str | None
+    status: str | None
+    fired_leg: str | None
+    kind: str | None
+    timestamp: int
 
 
 class PositionsSnapshotSource(str, Enum):
@@ -177,7 +180,8 @@ class PositionsSnapshotSource(str, Enum):
 @dataclass(frozen=True)
 class PositionRow:
     symbol_id: int
-    side: Side
+    #: ``None`` when the wire side is unspecified or unknown to this SDK.
+    side: Side | None
     size: str
     entry_price: str
     leverage: int
@@ -185,6 +189,8 @@ class PositionRow:
     unrealized_pnl: str | None = None
     notional: str | None = None
     mark_publish_time_sec: int | None = None
+    take_profit: str | None = None
+    stop_loss: str | None = None
 
 
 @dataclass(frozen=True)
@@ -197,41 +203,6 @@ class PositionsSnapshot:
     correlation_id: int | None = None
     #: Same value as ``AccountSummaryUpdate.as_of_tx`` means the same state.
     as_of_tx: int = 0
-
-
-@dataclass(frozen=True)
-class SystemHealthUpdate:
-    total_nodes: int
-    accepting_orders: bool
-    ready: int
-    degraded: int
-    exhausted: int
-    warming: int
-    draining: int
-    waiting: int
-
-
-@dataclass(frozen=True)
-class BalanceUpdate:
-    account: str
-    balance_raw: int
-    timestamp: int
-    balance: str = ""
-    signed_balance_8dp: int = 0
-    free_collateral_8dp: int = 0
-
-
-@dataclass(frozen=True)
-class MarginAlert:
-    owner: str
-    symbol_id: int
-    tier: int
-    margin_ratio_bps: int
-    mark_price: str
-    liquidation_price: str
-    ts: int
-    state_version: int
-    recovered: bool
 
 
 @dataclass(frozen=True)
@@ -267,44 +238,6 @@ class FundingRateUpdate:
     funding_rate: str
     timestamp: int
     last_funding_rate: str
-
-
-class SettlementBatchStatus(str, Enum):
-    UNSPECIFIED = "UNSPECIFIED"
-    SUBMITTED = "SUBMITTED"
-    CONFIRMED = "CONFIRMED"
-    FAILED = "FAILED"
-
-
-@dataclass(frozen=True)
-class SettlementUpdate:
-    batch_id: int
-    status: SettlementBatchStatus
-    tx_signature: str
-    timestamp: int
-    affected_user_uuids: tuple[str, ...]
-
-
-@dataclass(frozen=True)
-class MeProfile:
-    """REST profile snapshot from ``GET /api/v1/auth/me``."""
-
-    id: str
-    dynamic_user_id: str
-    email: str
-    wallet_address: str
-    referral_code: str
-    tier: str
-
-
-@dataclass(frozen=True)
-class Balance:
-    """Shielded-pool balance snapshot from ``GET /api/v1/shielded-pool/balances/{owner}``."""
-
-    wallet_usdt_raw: int
-    pending_deposits_raw: int
-    shielded_balance_raw: int
-    wallet_usdt_ui: float
 
 
 @dataclass(frozen=True)
@@ -351,7 +284,6 @@ class OrderRow:
     tpsl_status: str | None = None
     close_reason: str | None = None
     peg_offset_bps: int | None = None
-    trigger_price: str | None = None
     avg_fill_price: str | None = None
     cancel_reason: str | None = None
     reject_reason_code: int | None = None
@@ -359,8 +291,6 @@ class OrderRow:
     trading_fee: str | None = None
     terminal_timestamp: int | None = None
     client_order_id: str | None = None
-    #: Venue id of the child spawned when this stop parent became TRIGGERED.
-    triggered_order_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -377,6 +307,17 @@ class OpenOrderRow:
     status: str = ""
     side: str = ""
     order_type: str = ""
+    time_in_force: str = ""
+    timestamp: int = 0
+    correlation_id: int = 0
+    expiry_time: int | None = None
+    reduce_only: bool = False
+    post_only: bool = False
+    take_profit: str | None = None
+    stop_loss: str | None = None
+    tpsl_status: str | None = None
+    close_reason: str | None = None
+    peg_offset_bps: int | None = None
 
 
 @dataclass(frozen=True)

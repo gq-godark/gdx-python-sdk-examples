@@ -2,29 +2,9 @@
 
 from __future__ import annotations
 
-import uuid
-
-USER_UUID_LEN = 16
 ACCOUNT_LEN = 32
-USER_COMMITMENT_LEN = 32
 _BASE58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 _BASE58_INDEX = {char: index for index, char in enumerate(_BASE58_ALPHABET)}
-
-PLACEHOLDER_USER_COMMITMENT: bytes = bytes(USER_COMMITMENT_LEN)
-"""32 zero bytes. The SDK never computes the real commitment; the edge fills
-it on the way to the sequencer. This matches gdx-web's PLACEHOLDER_USER_COMMITMENT."""
-
-
-def uuid_to_bytes(s: str) -> bytes:
-    """Canonical UUID string -> 16-byte big-endian wire encoding."""
-    return uuid.UUID(s).bytes
-
-
-def bytes_to_uuid(b: bytes) -> str:
-    """16-byte big-endian -> canonical 8-4-4-4-12 hex string."""
-    if len(b) != USER_UUID_LEN:
-        raise ValueError(f"user_uuid must be {USER_UUID_LEN} bytes, got {len(b)}")
-    return str(uuid.UUID(bytes=b))
 
 
 def account_to_bytes(value: str | bytes) -> bytes:

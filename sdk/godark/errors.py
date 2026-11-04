@@ -10,21 +10,28 @@ class AuthenticationError(GodarkError):
 
 
 class SessionError(GodarkError):
-    """ECDH session setup or rekey failed."""
+    """HPKE session setup or re-setup failed."""
 
 
 class OrderError(GodarkError):
-    """Order was rejected by the sequencer."""
+    """A request was refused by the sequencer or the edge.
+
+    ``error_code`` is the symbolic name when the catalog knows the code
+    (e.g. ``ORDER_NOT_FOUND``), else the code as text. ``code`` is the numeric
+    wire code when one was sent.
+    """
 
     def __init__(
         self,
         message: str,
         error_code: str | None = None,
         user_message: str | None = None,
+        code: int | None = None,
     ):
         super().__init__(message)
         self.error_code = error_code
         self.user_message = user_message
+        self.code = code
 
 
 class RetryablePlace(OrderError):

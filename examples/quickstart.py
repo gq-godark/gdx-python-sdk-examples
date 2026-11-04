@@ -8,15 +8,6 @@ import sys
 import uuid
 
 from dotenv import get_first, load_dotenv, print_order_error, private_key_material
-from godark import (
-    Environment,
-    GodarkClient,
-    GodarkRestClient,
-    OrderType,
-    PlaceOrderOptions,
-    Side,
-    TimeInForce,
-)
 from trade_safety import (
     QTY,
     SYMBOL,
@@ -29,6 +20,16 @@ from trade_safety import (
     resolve_live_mark,
 )
 
+from godark import (
+    Environment,
+    GodarkClient,
+    GodarkRestClient,
+    OrderType,
+    PlaceOrderOptions,
+    Side,
+    TimeInForce,
+)
+
 
 async def main() -> int:
     load_dotenv()
@@ -36,13 +37,8 @@ async def main() -> int:
     client_kwargs: dict = {"environment": Environment.TESTNET}
     if edge := get_first("GODARK_EDGE_URL", "GDX_EDGE_URL"):
         client_kwargs["base_url"] = edge
-    account = get_first("GODARK_ACCOUNT", "GDX_ACCOUNT")
-    deprecated_user_uuid = get_first("GODARK_USER_UUID", "GDX_USER_UUID")
-    if account:
+    if account := get_first("GODARK_ACCOUNT", "GDX_ACCOUNT"):
         client_kwargs["account"] = account
-    elif deprecated_user_uuid:
-        # Compatibility only. New integrations should configure GODARK_ACCOUNT.
-        client_kwargs["user_uuid"] = deprecated_user_uuid
     api_key_id = get_first("GODARK_API_KEY_ID", "GDX_API_KEY_ID")
     private_key = private_key_material()
     if not (api_key_id and private_key):
@@ -55,9 +51,7 @@ async def main() -> int:
     client_kwargs.update(api_key_id=api_key_id, private_key=private_key)
 
     rest_kwargs = {
-        k: client_kwargs[k]
-        for k in ("api_key_id", "private_key", "account", "user_uuid")
-        if k in client_kwargs
+        k: client_kwargs[k] for k in ("api_key_id", "private_key", "account") if k in client_kwargs
     }
     if edge:
         rest_kwargs["rest_base_url"] = edge
