@@ -175,7 +175,7 @@ _DEVNET_EDGE_BASE_URL = "wss://api.devnet.godark-dex.com"
 # Sequencer HPKE static public keys (64 hex). These are public pins, not
 # user secrets — Testnet and Devnet use distinct sequencer keys.
 _TESTNET_HPKE_STATIC_PUBLIC_KEY_HEX = (
-    "a9fdd7f26c0de36d82811e9fe1df2509960cd5b25eef037355e209b9222bea7d"
+    "ebd6646795900d8db2fe30a8f990476aef82a0967b312e556f79e955bc778f20"
 )
 _DEVNET_HPKE_STATIC_PUBLIC_KEY_HEX = (
     "a6807e2f6cd04b54cc19be2fd4faea2a1239f1e2896912d91222678ab54cdd45"
