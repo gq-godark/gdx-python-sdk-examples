@@ -32,7 +32,7 @@ async def main() -> int:
         "GDX_REST_URL",
         "GODARK_EDGE_URL",
         "GDX_EDGE_URL",
-        default="https://api.godark-dex.com",
+        default="https://api.devnet.godark-dex.com",
     )
     kid = get_first("GODARK_API_KEY_ID", "GDX_API_KEY_ID")
     private_key = private_key_material()
@@ -43,14 +43,6 @@ async def main() -> int:
         # Compatibility only. New integrations should configure GODARK_ACCOUNT.
         identity_kwargs["user_uuid"] = deprecated_user_uuid
     if kid and private_key:
-        if "account" not in identity_kwargs and "user_uuid" not in identity_kwargs:
-            print(
-                "Set GODARK_ACCOUNT to the account the API key belongs to. "
-                "The edge does not return it. Local account: "
-                "4uQeVj5tqViQh7yWWGStvkEG1Zmhx6uasJtWCJziofM",
-                file=sys.stderr,
-            )
-            return 1
         client = GodarkRestClient(
             api_key_id=kid,
             private_key=private_key,
@@ -59,8 +51,8 @@ async def main() -> int:
         )
     else:
         print(
-            "REST requires GODARK_API_KEY_ID, GODARK_PRIVATE_KEY (PEM) or "
-            "GODARK_PRIVATE_KEY_PATH, and GODARK_ACCOUNT.",
+            "REST requires GODARK_API_KEY_ID and GODARK_PRIVATE_KEY (PEM) or "
+            "GODARK_PRIVATE_KEY_PATH.",
             file=sys.stderr,
         )
         return 1

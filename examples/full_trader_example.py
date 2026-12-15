@@ -53,7 +53,7 @@ async def main() -> int:
     print("Sample orders are post-only LIMIT, priced from the live mark")
 
     edge = get_first("GODARK_EDGE_URL", "GDX_EDGE_URL")
-    print(f"Endpoint: {edge or Environment.TESTNET.edge_base_url}")
+    print(f"Endpoint: {edge or Environment.DEVNET.edge_base_url}")
 
     transport = TransportConfig(
         additional_headers={"X-Trader-Tag": "python-full-trader-demo"},
@@ -72,7 +72,7 @@ async def main() -> int:
         counts[key] += 1
 
     client_kwargs: dict = {
-        "environment": Environment.TESTNET,
+        "environment": Environment.DEVNET,
         "transport": transport,
     }
     if edge:

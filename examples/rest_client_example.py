@@ -17,22 +17,19 @@ import asyncio
 import os
 import sys
 
-from dotenv import load_dotenv, private_key_material
+from dotenv import get_first, load_dotenv, private_key_material
 from godark import GodarkRestClient
 
 
 async def main() -> int:
     load_dotenv()
 
-    api_key_id = os.environ.get("GODARK_API_KEY_ID", "").strip()
+    api_key_id = get_first("GODARK_API_KEY_ID", "GDX_API_KEY_ID")
     private_key = private_key_material()
-    account = os.environ.get("GODARK_ACCOUNT", "").strip()
-    if not api_key_id or not private_key or not account:
+    account = get_first("GODARK_ACCOUNT", "GDX_ACCOUNT")
+    if not api_key_id or not private_key:
         print(
-            "Missing credentials: set GODARK_API_KEY_ID, GODARK_PRIVATE_KEY (or _PATH), "
-            "and GODARK_ACCOUNT (the account the key belongs "
-            "to; the edge does not return it). Local account: "
-            "4uQeVj5tqViQh7yWWGStvkEG1Zmhx6uasJtWCJziofM",
+            "Missing credentials: set GODARK_API_KEY_ID and GODARK_PRIVATE_KEY (or _PATH).",
             file=sys.stderr,
         )
         return 1
@@ -40,9 +37,10 @@ async def main() -> int:
     rest_kwargs: dict = {
         "api_key_id": api_key_id,
         "private_key": private_key,
-        "account": account,
     }
-    if rest := os.environ.get("GODARK_REST_URL", "").strip():
+    if account:
+        rest_kwargs["account"] = account
+    if rest := get_first("GODARK_REST_URL", "GDX_REST_URL", "GODARK_EDGE_URL", "GDX_EDGE_URL"):
         rest_kwargs["rest_base_url"] = rest
 
     client = GodarkRestClient(**rest_kwargs)

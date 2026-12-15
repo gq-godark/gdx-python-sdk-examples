@@ -93,11 +93,7 @@ def load_offline_symbol_map() -> dict[str, int]:
     except Exception:
         pass
 
-    warnings.warn(
-        "Could not load symbols.json from package or monorepo; using hardcoded fallback. "
-        "Run `pip install -e .` from python/ or connect to edge for live instruments.",
-        stacklevel=2,
-    )
+    _LOG.debug("symbols.json not bundled; using offline symbol fallback until connect()")
     return dict(_FALLBACK)
 
 

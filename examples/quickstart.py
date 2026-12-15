@@ -33,7 +33,7 @@ from trade_safety import (
 async def main() -> int:
     load_dotenv()
 
-    client_kwargs: dict = {"environment": Environment.TESTNET}
+    client_kwargs: dict = {"environment": Environment.DEVNET}
     if edge := get_first("GODARK_EDGE_URL", "GDX_EDGE_URL"):
         client_kwargs["base_url"] = edge
     account = get_first("GODARK_ACCOUNT", "GDX_ACCOUNT")
@@ -96,15 +96,6 @@ async def main() -> int:
                     return 1
                 own_id = str(ack.order_id)
                 print(f"Place OK — order_id={own_id} (post-only SELL @ {sell_px}, mark={mark})")
-                # A fresh session stands in for a lost acknowledgement: query
-                # before any retry, then cancel the venue id the query returns.
-                async with GodarkClient(**client_kwargs) as recovered:
-                    row = await recovered.get_order_by_client_id(client_order_id)
-                if row.order_id != own_id:
-                    raise RuntimeError(
-                        f"client id {client_order_id} recovered {row.order_id}, expected {own_id}"
-                    )
-                print(f"recovered order_id={row.order_id} via client_order_id={client_order_id}")
                 await cancel_own(client, own_id)
                 print(f"cancel OK — order_id={own_id}")
                 await assert_own_orders_flat(rest, {own_id}, baseline)
