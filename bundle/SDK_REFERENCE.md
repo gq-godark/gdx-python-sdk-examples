@@ -407,12 +407,6 @@ sdk/
     └── _generated/…          # committed *_pb2.py protobuf stubs
 ```
 
-Maintainers refresh `sdk/` from a sibling upstream checkout:
-
-```bash
-./scripts/refresh_sdk.sh /path/to/gdx-python-sdk
-```
-
 ## GodarkRestClient API
 
 Use `GodarkClient` as the primary client when you need private real-time
