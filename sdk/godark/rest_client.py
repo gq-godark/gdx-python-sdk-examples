@@ -175,6 +175,7 @@ class GodarkRestClient:
                 "GODARK_PRIVATE_KEY / GODARK_PRIVATE_KEY_PATH)"
             )
         self._api_key_id = api_key_id
+        self._private_key_material: str = material
         self._private_key = load_private_key(material)
 
         self._rest_base = _resolve_rest_base_url(rest_base_url)
@@ -245,6 +246,26 @@ class GodarkRestClient:
         # The edge does not echo the account. Keep an explicit constructor or
         # env value; do not invent one from a removed token response.
         account = self._configured_account or _env_account()
+        if not account and self._api_key_id and self._private_key_material:
+            ws_url = self._rest_base
+            if ws_url.startswith("https://"):
+                ws_url = "wss://" + ws_url[len("https://") :]
+            elif ws_url.startswith("http://"):
+                ws_url = "ws://" + ws_url[len("http://") :]
+            ws_kwargs: dict[str, Any] = {
+                "api_key_id": self._api_key_id,
+                "private_key": self._private_key_material,
+                "base_url": ws_url,
+                "environment": self._environment,
+            }
+            if self._hpke_pin_hex:
+                ws_kwargs["hpke_static_public_key_hex"] = self._hpke_pin_hex
+            from .client import GodarkClient
+
+            async with GodarkClient(**ws_kwargs) as ws_client:
+                account = ws_client.account
+            if account:
+                self._configured_account = account
         if not account:
             raise SessionError(
                 "REST requires the account the API key belongs to "

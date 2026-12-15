@@ -41,14 +41,6 @@ async def main() -> int:
     if account := get_first("GODARK_ACCOUNT", "GDX_ACCOUNT"):
         identity_kwargs["account"] = account
     if kid and private_key:
-        if "account" not in identity_kwargs:
-            print(
-                "Set GODARK_ACCOUNT to the account the API key belongs to. "
-                "The edge does not return it. Local account: "
-                "4uQeVj5tqViQh7yWWGStvkEG1Zmhx6uasJtWCJziofM",
-                file=sys.stderr,
-            )
-            return 1
         client = GodarkRestClient(
             api_key_id=kid,
             private_key=private_key,
@@ -57,8 +49,8 @@ async def main() -> int:
         )
     else:
         print(
-            "REST requires GODARK_API_KEY_ID, GODARK_PRIVATE_KEY (PEM) or "
-            "GODARK_PRIVATE_KEY_PATH, and GODARK_ACCOUNT.",
+            "REST requires GODARK_API_KEY_ID and GODARK_PRIVATE_KEY (PEM) or "
+            "GODARK_PRIVATE_KEY_PATH.",
             file=sys.stderr,
         )
         return 1
