@@ -1,6 +1,6 @@
 # GoDark Python SDK Examples
 
-Official GoDark Python SDK (`godark`) and runnable dark-pool trading examples. The SDK is bundled directly under `./sdk/` (`pyproject.toml` + `godark/`) with a built-in `.env` loader (`examples/dotenv.py`) — clone this tag and install `./sdk` directly — either download the self-contained [`godark-python-sdk-v0.2.0-devnet.zip`](https://github.com/gq-godark/gdx-python-sdk-examples/releases/tag/v0.2.0-devnet) release bundle or clone `-b v0.2.0-devnet` directly.
+Official GoDark Python SDK (`godark`) and runnable dark-pool trading examples. The SDK is bundled directly under `./sdk/` (`pyproject.toml` + `godark/`) with a built-in `.env` loader (`examples/dotenv.py`) — either download the self-contained [`godark-python-sdk-v0.2.0-devnet.zip`](https://github.com/gq-godark/gdx-python-sdk-examples/releases/tag/v0.2.0-devnet) release bundle or clone `-b v0.2.0-devnet` directly.
 
 - **Requirements:** Python 3.10+ with `venv` and `pip` (Linux, macOS, Windows)
 - **Public PyPI runtime deps resolved automatically:** `cryptography>=42.0`, `websockets>=13.0`, `protobuf>=7.35.1`, `httpx>=0.27`, `pyhpke>=0.6.5`
@@ -8,7 +8,7 @@ Official GoDark Python SDK (`godark`) and runnable dark-pool trading examples. T
 ## Onboarding (DevNet)
 
 1. Open the GoDark DevNet app: `https://app.devnet.godark-dex.com`
-2. Sign up, connect your wallet, and deposit USDC into your **Trading Wallet** (collateral vault).
+2. Sign up, connect your wallet, and deposit USDC into your **Trading Balance** (collateral vault).
 3. Go to **Settings → API Key Management → Create API Key** and save:
    - **API Key ID** (`gdk_...`)
    - **Ed25519 Private Key** (`PKCS#8 PEM`, displayed once)
@@ -16,7 +16,7 @@ Official GoDark Python SDK (`godark`) and runnable dark-pool trading examples. T
 
 ## Install, build, and run
 
-> **Pre-packaged Release `.zip` option:** Prefer a standalone archive without `git`? Download [`godark-python-sdk-v0.2.0-devnet.zip`](https://github.com/gq-godark/gdx-python-sdk-examples/releases/tag/v0.2.0-devnet), run `unzip godark-python-sdk-v0.2.0-devnet.zip && cd godark-python-sdk-v0.2.0-devnet`, copy `.env.example` to `.env` (`examples/.env` if running Gradle inside `examples/`), and run `pip install wheels/godark-*.whl`.
+> **Pre-packaged Release `.zip` option:** Prefer a standalone archive without `git`? Download [`godark-python-sdk-v0.2.0-devnet.zip`](https://github.com/gq-godark/gdx-python-sdk-examples/releases/tag/v0.2.0-devnet), run `unzip godark-python-sdk-v0.2.0-devnet.zip && cd godark-python-sdk-v0.2.0-devnet`, copy `.env.example` to `.env`, and run `pip install wheels/godark-*.whl`.
 
 ### 1. One-time OS and Python 3.10+ setup
 
