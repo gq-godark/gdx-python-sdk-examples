@@ -1,206 +1,107 @@
-# GoDark Python Examples (Darkpool MM distribution)
+# GoDark Python SDK Examples
 
-> **Latest Releases (`2026-12-15` — `v0.2.0-devnet` & `v0.2.0-testnet`):** For **GoDark DevNet** (`https://app.devnet.godark-dex.com`), clone `-b v0.2.0-devnet` or download the standalone `.zip` from [`v0.2.0-devnet`](https://github.com/gq-godark/gdx-python-sdk-examples/releases/tag/v0.2.0-devnet). For **GoDark TestNet** (`https://app.godark-dex.com`), clone `-b v0.2.0-testnet` or download from [`v0.2.0-testnet`](https://github.com/gq-godark/gdx-python-sdk-examples/releases/tag/v0.2.0-testnet). See [`CHANGELOG.md`](./CHANGELOG.md) for release notes.
+> **Latest Releases (`v0.2.0-devnet` & `v0.2.0-testnet` — 2026-12-15):** `main` tracks upcoming `0.3.0` staging. To integrate against live GoDark environments today, clone `-b v0.2.0-devnet` (DevNet) or `-b v0.2.0-testnet` (TestNet), or download the pre-packaged `.zip` bundles from [**GitHub Releases**](https://github.com/gq-godark/gdx-python-sdk-examples/releases). See [`CHANGELOG.md`](./CHANGELOG.md) for release notes and DevNet reset policy.
 
-This repository is a market-maker-facing distribution for GoDark’s Python SDK.
-It includes:
+Official GoDark Python SDK (`godark`) and runnable dark-pool trading examples. The SDK is bundled directly under `./sdk/` (`pyproject.toml` + `godark/`) with a built-in `.env` loader (`examples/dotenv.py`) — either download the self-contained [`godark-python-sdk-v0.2.0-testnet.zip`](https://github.com/gq-godark/gdx-python-sdk-examples/releases/tag/v0.2.0-testnet) release bundle or clone `-b v0.2.0-testnet` directly.
 
-- a vendored **`godark` wheel** (built when you run `scripts/package.sh`) plus full **`sdk/`** sources — **no private godark package registry is required**, same idea as shipping **`libgodark.a`** in the C++ MM bundle or vendoring crates in Rust examples
-- minimal darkpool trading examples (post-only **limit** orders priced from the live mark)
-- a simple **`.env`** workflow (no shell `export` required)
+- **Requirements:** Python 3.10+ with `venv` and `pip` (Linux, macOS, Windows)
+- **Public PyPI runtime deps resolved automatically:** `cryptography>=42.0`, `websockets>=13.0`, `protobuf>=7.35.1`, `httpx>=0.27`, `pyhpke>=0.6.5`
 
-Third-party libraries (`cryptography`, `websockets`, …) still install from **PyPI** via normal `pip` dependency resolution when you install the wheel or `sdk/` — only the **`godark`** package itself comes entirely from this repo.
+## Onboarding (TestNet)
 
-## Prerequisites
+1. Open the GoDark TestNet app: `https://app.godark-dex.com`
+2. Sign up, fund your wallet via Circle's faucet at `https://faucet.circle.com` (select **Solana Devnet** for USDC, plus Solana Devnet SOL for network fees), and deposit USDC into your **Trading Balance** (collateral vault).
+3. Go to **Settings → API Key Management → Create API Key** and save:
+   - **API Key ID** (`gdk_...`)
+   - **Ed25519 Private Key** (`PKCS#8 PEM`, displayed once)
+4. Copy `.env.example` to `.env` and set `GODARK_API_KEY_ID` and `GODARK_PRIVATE_KEY_PATH` (or single-line `GODARK_PRIVATE_KEY`). `GODARK_EDGE_URL`, `GODARK_REST_URL`, and `GDX_HPKE_STATIC_PUBLIC_KEY` are already pre-configured for TestNet on `v0.2.0-testnet` (for DevNet `https://app.devnet.godark-dex.com`, clone `-b v0.2.0-devnet` instead).
 
-| Item | Requirement |
-|------|-------------|
-| Python | ≥ 3.10 (**CPython** recommended), with **`venv`** support |
-| OS | Linux x86_64 recommended (matches published tarballs) |
+## Install, build, and run
 
-Example on Debian/Ubuntu — install the interpreter and venv once (compare: C++ README lists Boost/OpenSSL for building):
+> **Pre-packaged Release `.zip` option:** Prefer a standalone archive without `git`? Download [`godark-python-sdk-v0.2.0-testnet.zip`](https://github.com/gq-godark/gdx-python-sdk-examples/releases/tag/v0.2.0-testnet), run `unzip godark-python-sdk-v0.2.0-testnet.zip && cd godark-python-sdk-v0.2.0-testnet`, copy `.env.example` to `.env`, and run `pip install wheels/godark-*.whl`.
+
+### 1. One-time OS and Python 3.10+ setup
+
+- **Linux (Ubuntu / Debian):**
+  ```bash
+  sudo apt-get update && sudo apt-get install -y git python3 python3-pip python3-venv
+  python3 --version
+  ```
+- **macOS:**
+  ```bash
+  brew install git python@3.12
+  python3 --version
+  ```
+- **Windows (PowerShell):**
+  ```powershell
+  winget install --id Git.Git -e
+  winget install --id Python.Python.3.12 -e
+  # Open a new PowerShell window, then verify:
+  py -3 --version
+  ```
+
+### 2. Clone, create virtualenv, install `./sdk`, and run
+
+**Linux and macOS:**
 
 ```bash
-sudo apt-get update
-sudo apt-get install -y python3 python3-pip python3-venv
-```
-
-Use `PYTHON=/path/to/python3.12` if multiple Python versions are installed.
-
-## Testnet onboarding
-
-Before running the examples, complete this setup flow:
-
-1. Open the testnet frontend: `https://app.godark-dex.com`
-2. Create an account using email sign-up.
-3. Fund your testnet account using the faucet: `https://faucet.godark-dex.com`
-4. In the frontend, go to **Settings → API Key Management** and click **Create API Key**.
-5. Use the generated key ID and secret for your local `.env`.
-
-## Configure credentials
-
-Copy `.env.example` to `.env` and fill in your API credentials:
-
-```bash
+git clone -b v0.2.0-testnet https://github.com/gq-godark/gdx-python-sdk-examples.git
+cd gdx-python-sdk-examples
 cp .env.example .env
-```
+# Save your Ed25519 private key to ./godark-key.pem (chmod 600 godark-key.pem), then set in .env:
+#   GODARK_API_KEY_ID=gdk_...
+#   GODARK_PRIVATE_KEY_PATH=./godark-key.pem
 
-Required keys:
-
-- `GODARK_API_KEY_ID`
-- `GODARK_API_SECRET`
-- `GODARK_PASSPHRASE` — required for API key-pair auth.
-
-Optional:
-
-- `GODARK_EDGE_URL` — override the edge URL (default: public testnet `wss://api.godark-dex.com` via the SDK Testnet environment preset).
-- `GDX_HPKE_STATIC_PUBLIC_KEY` — sequencer HPKE static public key (64 hex). Required for **localnet/devnet** encrypted trading Aliases: `GDX_HPKE_STATIC_PUBKEY`, `GODARK_HPKE_STATIC_PUBLIC_KEY`, `VITE_GDX_HPKE_STATIC_PUBKEY`.
-
-Some local edges require a base58 32-byte account fallback; set
-`GODARK_ACCOUNT` when auth does not return `account`.
-
-## Localnet (`gdx up`)
-
-Against a local stack, set in `.env`:
-
-```bash
-GODARK_EDGE_URL=ws://127.0.0.1:13300
-GODARK_API_KEY=test-key-1
-GDX_HPKE_STATIC_PUBLIC_KEY=1d61f116451fdfda1aa4aaf50b7200c3b362d0445bfa2d7ef1f80b3b8881a533
-```
-
-Fund the default user: `gdx fund 00000000-0000-4000-8000-000000000001`. Copy `VITE_GDX_HPKE_STATIC_PUBKEY` from `gdx-web/.env.localnet` if your pin differs.
-
-## Install
-
-### From a packaged zip (recommended for MMs)
-
-Unpack the archive you received. It contains `wheels/godark-*.whl`,
-`examples/`, `README.md`, `SDK_REFERENCE.md`, and `.env.example`.
-
-```bash
+# Create .venv, upgrade pip, and install ./sdk (or run: bash scripts/setup_venv.sh):
 python3 -m venv .venv
 source .venv/bin/activate
-pip install --upgrade pip
-pip install wheels/godark-*.whl
-cd examples && python quickstart.py
-python full_trader_example.py
-python rest_client_example.py
+python -m pip install --upgrade pip
+pip install ./sdk
+python -c "import godark; print('installed:', godark.__file__)"
+
+# Run from the repository root so relative GODARK_PRIVATE_KEY_PATH paths resolve cleanly:
+python examples/quickstart.py
+python examples/full_trader_example.py
+python examples/rest_client_example.py
 ```
 
-Dependencies such as `cryptography` are pulled from PyPI using the wheel’s
-metadata.
+**Windows (PowerShell):**
 
-### From a git clone (development)
+```powershell
+git clone -b v0.2.0-testnet https://github.com/gq-godark/gdx-python-sdk-examples.git
+cd gdx-python-sdk-examples
+Copy-Item .env.example .env
+# Save your Ed25519 private key to .\godark-key.pem, then set in .env:
+#   GODARK_API_KEY_ID=gdk_...
+#   GODARK_PRIVATE_KEY_PATH=./godark-key.pem
 
-There is usually **no** pre-built wheel at the repo root — install comes from **`sdk/`**:
+py -3 -m venv .venv
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
+.\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+pip install .\sdk
+python -c "import godark; print('installed:', godark.__file__)"
 
-```bash
-bash scripts/setup_venv.sh
-source .venv/bin/activate
-cd examples && python quickstart.py
-```
-
-To produce a wheel locally (same as release packaging):
-
-```bash
-bash scripts/package.sh
-# optional: copy sdk/dist-wheels/*.whl into ./wheels/ and rerun setup_venv.sh to test wheel install
-```
-
-## Follow the current SDK
-
-Prices, sizes, quote notional, min fill, trigger, take-profit, and stop-loss are **strings**. `int`, `float`, and `bool` raise `TypeError`.
-
-WebSocket `op: login` uses the REST `client_credentials` **access token**. The socket does not take `key:secret:passphrase`. `GodarkClient.connect()` calls `POST /auth/token` and logs in with `access_token`.
-
-`/ws/v1` channels are `orders`, `positions`, `volume`, `open_interest`, and `funding_rate`. Trades and L2 are not on this socket.
-
-`client_order_id` is registered only after a **successful WebSocket** place. A REST place does not register it. Do not treat a process-local map as the lookup.
-
-`slippage_bps` is only for `MARKET` and `STOP_MARKET`. A `PEG` order is not post-only.
-
-`GodarkRestClient` takes `rest_base_url=`. On that client, `place_order` is keyword-only after `side` (`quantity=`, `type=` or `order_type=`, `price=`).
-
-```python
-import os
-from godark import GodarkClient, GodarkRestClient, OrderType, Side, TimeInForce
-
-rest = GodarkRestClient(
-    api_key_id=os.environ["GODARK_API_KEY_ID"],
-    api_secret=os.environ["GODARK_API_SECRET"],
-    passphrase=os.environ["GODARK_PASSPHRASE"],
-    rest_base_url=os.environ.get("GODARK_REST_URL", "https://api.godark-dex.com"),
-)
-await rest.connect()  # client_credentials → access token
-positions = await rest.get_positions()
-
-async with GodarkClient(
-    api_key_id=os.environ["GODARK_API_KEY_ID"],
-    api_secret=os.environ["GODARK_API_SECRET"],
-    passphrase=os.environ["GODARK_PASSPHRASE"],
-    base_url=os.environ.get("GODARK_EDGE_URL", "wss://api.godark-dex.com"),
-) as client:
-    await client.subscribe(["orders", "positions"])
-    ack = await client.place_order(
-        "BTC-USDC-PERP",
-        Side.SELL,
-        OrderType.LIMIT,
-        "0.01",
-        price="999999.0",
-        time_in_force=TimeInForce.GTC,
-    )
-    await client.cancel_order(ack.order_id, "BTC-USDC-PERP")
+python examples\quickstart.py
+python examples\full_trader_example.py
+python examples\rest_client_example.py
 ```
 
 ## Examples
 
 | Script | Purpose |
-|--------|---------|
-| `examples/quickstart.py` | Minimal connect → `subscribe(["orders"])` → LIMIT sell (string price) → cancel |
-| `examples/full_trader_example.py` | Callbacks, string place / modify / cancel, mass-quote, session summary |
-| `examples/rest_client_example.py` | REST `client_credentials` auth, account reads, positions |
-| `examples/full_trader_rest.py` | REST snapshots and keyword `place_order` / modify / cancel |
+| --- | --- |
+| `examples/quickstart.py` | Ed25519-signed WebSocket login → `subscribe(["orders"])` → post-only `LIMIT` sell priced off the live mark → cancel |
+| `examples/full_trader_example.py` | Private streams (`orders`, `positions`), post-only place / modify / cancel, mass quote, session summary |
+| `examples/rest_client_example.py` | Ed25519-signed REST, encrypted account / position / open-order snapshots, public market reads |
+| `examples/full_trader_rest.py` | One-shot HPKE REST snapshots and post-only place / modify / cancel |
 
-The trading samples place post-only **`LIMIT`** orders only. They read a live mark (or exit without placing) and cancel only the order that process just placed.
+## Bulk / Mass Quoting & Batch Orders
 
-## Packaging for market makers
+Both the WebSocket client and REST client natively support market-maker bulk operations (demonstrated in `full_trader_example` and `full_trader_rest`):
 
-Create a clean wheels-only distributable archive:
+- **Mass Quote (`mass_quote` / `massQuote` / `MassQuote`):** Submit **1–20** two-sided `LIMIT` (`GTC` / `GTD`) legs on one symbol in a single encrypted batch; pass `cancel_order_id` (`cancelOrderId` / `CancelOrderID`) per leg on refresh ticks for atomic cancel-replace.
+- **Batch Modify (`batch_modify` / `batchModify` / `BatchModify`):** Post-only bulk amend of **1–20** resting orders (quantity-only decreases preserve FIFO queue priority).
+- **Batch Cancel (`batch_cancel` / `batchCancel` / `BatchCancel`) & Cancel All (`cancel_all_orders` / `cancelAllOrders` / `CancelAllOrders`):** Cancel **1–20** resting order IDs in one batch, or pull all resting orders for a symbol / account over WebSocket.
 
-```bash
-bash scripts/package.sh              # godark-python-sdk.zip
-bash scripts/package.sh my-release   # custom archive name stem
-```
-
-The zip includes:
-
-- `wheels/` — `godark-*.whl` built from `sdk/` (`pip wheel --no-deps`; runtime deps install via pip when the wheel is installed)
-- `examples/` — MM example scripts
-- `README.md`, `SDK_REFERENCE.md`, `.env.example`
-
-Internal-only paths (`sdk/`, `scripts/`, `.git/`, local `.env`, virtualenvs,
-build artifacts) are **not** included.
-
-## Layout
-
-| Path | Purpose |
-|------|---------|
-| `sdk/` | Vendored `godark` package (`pyproject.toml`, `godark/`, `shared/symbols.json`) |
-| `wheels/` | Present in **published tarballs** — packaged wheels for `pip install` |
-| `examples/` | Runnable MM scripts (`dotenv.py` helpers live beside them) |
-| `.env.example` | Credential template copied to `.env` |
-| `SDK_REFERENCE.md` | API-oriented reference for integration |
-| `scripts/setup_venv.sh` | Create `.venv` and install wheel or `sdk/` |
-| `scripts/package.sh` | Build wheel + tarball (maintainers / CI) |
-| `scripts/refresh_sdk.sh` | Copy `sdk/` from a sibling `gdx-python-sdk` checkout (maintainers only; not shipped) |
-
-## Refreshing `sdk/` (internal)
-
-From a sibling development checkout of the upstream SDK:
-
-```bash
-./scripts/refresh_sdk.sh /path/to/gdx-python-sdk
-```
-
-Then remove `.venv` or rerun `scripts/setup_venv.sh` so the refreshed sources are installed cleanly.
+All prices and sizes on the trading API are **decimal strings** (`"0.001"`, `"67500.5"`). In the bundled examples, `GODARK_ACCOUNT` is resolved automatically via WebSocket login if omitted in `.env`. See [`SDK_REFERENCE.md`](./SDK_REFERENCE.md) for the full client reference.
